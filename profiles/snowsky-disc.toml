@@ -1,0 +1,6 @@
+name = "Snowsky Disc"
+extensions = ["flac", "mp3", "m4a", "alac", "aac", "opus", "ogg", "wav", "aiff", "ape", "wma", "dsf", "dff", "cue"]
+playlist_folder = "Playlists"
+playlist_path_style = "absolute"
+# exFAT ignores letter case in names.
+case_insensitive = true

@@ -1,0 +1,2212 @@
+const { invoke, convertFileSrc } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+
+const $ = (sel) => document.querySelector(sel);
+const els = {
+  pick: $("#pick"),
+  rescan: $("#rescan"),
+  tree: $("#tree"),
+  sourceName: $("#source-name"),
+  progress: $("#progress"),
+  query: $("#query"),
+  status: $("#status"),
+  error: $("#error"),
+  artists: $("#artists"),
+  albums: $("#albums"),
+  tracks: $("#tracks"),
+  tracksHead: $("#tracks-h"),
+  renameOpen: $("#rename-open"),
+  panes: $("#panes"),
+  artistsPane: $("#artists-pane"),
+  sendOpen: $("#send-open"),
+  sendDlg: $("#send-dlg"),
+  sendForm: $("#send-form"),
+  sendCount: $("#send-count"),
+  sendTo: $("#send-to"),
+  sendNew: $("#send-new"),
+  sendNewRow: $("#send-new-row"),
+  sendError: $("#send-error"),
+  sendOk: $("#send-ok"),
+  gridToggle: $("#grid-toggle"),
+  grid: $("#grid"),
+  gridRows: $("#grid-rows"),
+  gridActions: $("#grid-actions"),
+  gridSave: $("#grid-save"),
+  gridRevert: $("#grid-revert"),
+  player: $("#player"),
+  now: $("#now"),
+  fileInfo: $("#file-info"),
+  plQ: $("#pl-q"),
+  plResults: $("#pl-results"),
+  tagsHint: $("#tags-hint"),
+  tagBar: $("#tag-bar"),
+  editForm: $("#edit-form"),
+  editSave: $("#edit-save"),
+  editRevert: $("#edit-revert"),
+  tagCover: $("#tag-cover"),
+  extraFields: $("#extra-fields"),
+  addField: $("#add-field"),
+  editCount: $("#edit-count"),
+  editError: $("#edit-error"),
+  coverPick: $("#cover-pick"),
+  coverName: $("#cover-name"),
+  volume: $("#volume"),
+  mute: $("#mute"),
+  playBtn: $("#play-btn"),
+  seek: $("#seek"),
+  pos: $("#pos"),
+  dur: $("#dur"),
+  coverRemove: $("#cover-remove"),
+  coverUndo: $("#cover-undo"),
+  coverAlbum: $("#cover-album"),
+  sideTrees: $("#side-trees"),
+  renameDlg: $("#rename-dlg"),
+  renameForm: $("#rename-form"),
+  renamePattern: $("#rename-pattern"),
+  renameRows: $("#rename-rows"),
+  renameError: $("#rename-error"),
+  renameApply: $("#rename-apply"),
+  matchOpen: $("#match-open"),
+  matchDlg: $("#match-dlg"),
+  matchStatus: $("#match-status"),
+  matchList: $("#match-list"),
+  matchDiff: $("#match-diff"),
+  matchCoverRow: $("#match-cover-row"),
+  matchCover: $("#match-cover"),
+  matchNote: $("#match-note"),
+  matchError: $("#match-error"),
+  matchApply: $("#match-apply"),
+  matchCancel: $("#match-cancel"),
+  libraryView: $("#library-view"),
+  plView: $("#playlists-view"),
+  plNew: $("#pl-new"),
+  plStatus: $("#pl-status"),
+  plError: $("#pl-error"),
+  plList: $("#pl-list"),
+  plHint: $("#pl-hint"),
+  plTable: $("#pl-table"),
+  plName: $("#pl-name"),
+  plEntries: $("#pl-entries"),
+  plArt: $("#pl-art"),
+  plSave: $("#pl-save"),
+  plRemove: $("#pl-remove"),
+  plSide: $("#pl-side"),
+  libSide: $("#lib-side"),
+  devView: $("#device-view"),
+  devPick: $("#dev-pick"),
+  devCard: $("#dev-card"),
+  devEmpty: $("#dev-empty"),
+  devChosen: $("#dev-chosen"),
+  devName: $("#dev-name"),
+  devChange: $("#dev-change"),
+  devActions: $("#dev-actions"),
+  devStatus: $("#dev-status"),
+  devError: $("#dev-error"),
+  devPreview: $("#dev-preview"),
+  devApply: $("#dev-apply"),
+  devImport: $("#dev-import"),
+  devResult: $("#dev-result"),
+  devCounts: $("#dev-counts"),
+  devTiles: $("#dev-tiles"),
+  devProgress: $("#dev-progress"),
+  devBar: $("#dev-bar"),
+  devPct: $("#dev-pct"),
+  devFile: $("#dev-file"),
+  devLists: $("#dev-lists"),
+  devDlg: $("#dev-dlg"),
+  devDel: $("#dev-del"),
+  devCancel: $("#dev-cancel"),
+  devConfirm: $("#dev-confirm"),
+};
+
+let root = "";
+let artist = null;
+let album = null;
+let searching = false;
+// Folder shown in the Tracks pane, or null for artist/album browsing.
+let folder = null;
+// Bumped per request so a slow older response can't overwrite a newer one.
+const seq = { artists: 0, albums: 0, tracks: 0 };
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function showError(err, out = els.error) {
+  out.textContent = String(err);
+  out.hidden = false;
+}
+
+function clearError(out = els.error) {
+  out.hidden = true;
+  out.textContent = "";
+}
+
+// Run a backend call; on failure show the error (in `out`) and return undefined.
+async function call(cmd, args, out = els.error) {
+  try {
+    return await invoke(cmd, args);
+  } catch (err) {
+    showError(`${cmd}: ${err}`, out);
+  }
+}
+
+function fmtTime(ms) {
+  if (ms == null) return "";
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function empty(list, text) {
+  list.replaceChildren(el("li", "empty", text));
+}
+
+// One selectable row: a <button> inside an <li>, so Tab/Enter/Space work.
+function row(selected, onPick, ...children) {
+  const li = el("li", "row");
+  const btn = el("button", "pick");
+  btn.type = "button";
+  btn.setAttribute("aria-pressed", String(selected));
+  btn.append(...children);
+  btn.addEventListener("click", onPick);
+  li.append(btn);
+  return li;
+}
+
+// Audio paths (embedded art) can't be decoded by <img>; only image files get requested.
+const IMAGE_EXT = /\.(jpe?g|png|bmp|gif|webp)$/i;
+
+function cover(path) {
+  const box = el("span", "cover");
+  if (path && IMAGE_EXT.test(path)) {
+    const img = document.createElement("img");
+    img.alt = "";
+    img.loading = "lazy";
+    // Art that can't load falls back to the CSS placeholder.
+    img.addEventListener("error", () => img.remove());
+    img.src = convertFileSrc(path);
+    box.append(img);
+  }
+  return box;
+}
+
+// Artists and albums picked for "Add to playlist". Cmd/Ctrl-click adds to the pick, a plain click opens one.
+const picked = { artists: new Set(), albums: new Set() };
+let scope = "tracks";
+
+function pickRow(kind, name, onOpen, ...kids) {
+  const li = row(picked[kind].has(name), (e) => {
+    scope = kind;
+    if (e.metaKey || e.ctrlKey) {
+      if (!picked[kind].delete(name)) picked[kind].add(name);
+      return markRows();
+    }
+    onOpen();
+  }, ...kids);
+  li.firstChild.dataset.name = name;
+  return li;
+}
+
+function markRows() {
+  for (const [list, kind] of [[els.artists, "artists"], [els.albums, "albums"]]) {
+    for (const b of list.querySelectorAll("button[data-name]")) {
+      b.setAttribute("aria-pressed", String(picked[kind].has(b.dataset.name)));
+    }
+  }
+  updateSend();
+}
+
+function updateSend() {
+  const n = scope === "tracks" ? selected.size : picked[scope].size;
+  const noun = { tracks: "track", albums: "album", artists: "artist" }[scope];
+  els.sendOpen.disabled = n === 0;
+  els.sendOpen.textContent = n ? `Add ${n} ${noun}${n === 1 ? "" : "s"} to playlist` : "Add to playlist";
+}
+
+function renderArtists(list) {
+  if (!list.length) return empty(els.artists, "No artists yet");
+  els.artists.replaceChildren(
+    ...list.map((a) =>
+      pickRow(
+        "artists",
+        a.name,
+        () => selectArtist(a.name),
+        el("span", "grow", a.name),
+        el("span", "meta", String(a.track_count)),
+      ),
+    ),
+  );
+}
+
+function renderAlbums(list) {
+  if (!list.length) return empty(els.albums, "No albums");
+  els.albums.replaceChildren(
+    ...list.map((a) => {
+      const sub = [a.year, `${a.track_count} tracks`].filter(Boolean).join(" · ");
+      const text = el("span", "grow");
+      text.append(el("span", "name", a.album || "Unknown album"), el("span", "meta", sub));
+      return pickRow("albums", a.album, () => selectAlbum(a.album), cover(a.cover_path), text);
+    }),
+  );
+}
+
+// Tracks on screen, the selected paths, the range anchor and the keyboard-focused row.
+let shown = [];
+const selected = new Set();
+let anchor = 0;
+let cur = 0;
+
+function syncSelection() {
+  els.tracks.querySelectorAll("li.track").forEach((li, i) => {
+    li.setAttribute("aria-selected", String(selected.has(shown[i].path)));
+    li.tabIndex = i === cur ? 0 : -1;
+  });
+  els.renameOpen.disabled = selected.size === 0;
+  els.matchOpen.disabled = searching || album == null;
+  updateSend();
+  loadPanel();
+}
+
+function resetTracks() {
+  shown = [];
+  selected.clear();
+  els.tracks.replaceChildren();
+  syncSelection();
+}
+
+function renderTracks(list, withArtist) {
+  shown = list;
+  if (gridOn) renderGrid();
+  const paths = new Set(list.map((t) => t.path));
+  for (const p of selected) if (!paths.has(p)) selected.delete(p);
+  cur = Math.min(cur, Math.max(list.length - 1, 0));
+  anchor = Math.min(anchor, Math.max(list.length - 1, 0));
+  if (!list.length) {
+    els.tracks.replaceChildren(el("li", "empty", searching ? "No matches" : "No tracks"));
+    return syncSelection();
+  }
+  els.tracks.replaceChildren(
+    ...list.map((t, i) => {
+      const li = el("li", "row track");
+      li.setAttribute("role", "option");
+      li.dataset.i = String(i);
+      const no = [t.disc_no, t.track_no].filter((n) => n != null).join("-");
+      const text = el("span", "grow");
+      text.append(el("span", "name", t.title || "Untitled"));
+      if (withArtist) {
+        const sub = [t.artist, t.album].filter(Boolean).join(" · ");
+        text.append(el("span", "meta", sub));
+      }
+      li.append(el("span", "no", no), text, el("span", "meta", fmtTime(t.duration_ms)));
+      return li;
+    }),
+  );
+  syncSelection();
+}
+
+function selectRange(a, b) {
+  selected.clear();
+  for (let k = Math.min(a, b); k <= Math.max(a, b); k++) selected.add(shown[k].path);
+}
+
+function toggle(i) {
+  const p = shown[i].path;
+  if (!selected.delete(p)) selected.add(p);
+  anchor = i;
+}
+
+els.tracks.addEventListener("click", (e) => {
+  const li = e.target.closest("li.track");
+  if (!li) return;
+  const i = Number(li.dataset.i);
+  cur = i;
+  scope = "tracks";
+  if (e.shiftKey) selectRange(anchor, i);
+  else if (e.ctrlKey || e.metaKey) toggle(i);
+  else {
+    selected.clear();
+    selected.add(shown[i].path);
+    anchor = i;
+  }
+  syncSelection();
+});
+
+els.tracks.addEventListener("keydown", (e) => {
+  if (!e.target.matches("li.track")) return;
+  const i = Number(e.target.dataset.i);
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    cur = Math.max(0, Math.min(shown.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)));
+    if (e.shiftKey) selectRange(anchor, cur);
+    syncSelection();
+    els.tracks.querySelectorAll("li.track")[cur].focus();
+  } else if (e.key === " ") {
+    e.preventDefault();
+    scope = "tracks";
+    toggle(i);
+    syncSelection();
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    play();
+  }
+});
+
+els.tracks.addEventListener("dblclick", (e) => {
+  if (e.target.closest("li.track")) play();
+});
+
+// The bar keeps playing while you browse; only play() changes the track.
+// CUE tracks play a slice of the album file: seek to the start, pause at the next track.
+// Our own transport over a bare <audio>, so there is one volume control, and a CUE track's
+// timeline runs from its own start (offset into the album file) to its own end.
+let clip = { start: 0, end: null };
+const clock = (s) => fmtTime(Math.max(0, s) * 1000) || "0:00";
+
+function play(t = shown[cur]) {
+  if (!t) return;
+  els.now.textContent = [t.title || "Untitled", t.artist].filter(Boolean).join(" · ");
+  const src = convertFileSrc(t.audio_path ?? t.path);
+  const start = (t.start_ms ?? 0) / 1000;
+  clip = { start, end: t.audio_path && t.duration_ms ? start + t.duration_ms / 1000 : null };
+  if (els.player.src !== src) els.player.src = src;
+  els.player.currentTime = start;
+  els.playBtn.disabled = els.seek.disabled = false;
+  els.player.play().catch((err) => showError(`play: ${err}`));
+}
+
+function showPos() {
+  const end = clip.end ?? els.player.duration;
+  const len = Number.isFinite(end) ? end - clip.start : 0;
+  const at = els.player.currentTime - clip.start;
+  els.seek.max = String(Math.max(len, 0.1));
+  if (!els.seek.matches(":active")) els.seek.value = String(Math.max(0, at));
+  els.pos.textContent = clock(at);
+  els.dur.textContent = clock(len);
+}
+
+els.player.addEventListener("timeupdate", () => {
+  if (clip.end != null && els.player.currentTime >= clip.end) {
+    els.player.pause();
+    els.player.currentTime = clip.start;
+  }
+  showPos();
+});
+els.player.addEventListener("loadedmetadata", showPos);
+for (const ev of ["play", "pause"]) {
+  els.player.addEventListener(ev, () => {
+    const on = !els.player.paused;
+    els.playBtn.setAttribute("aria-label", on ? "Pause" : "Play");
+    $("#play-shape").setAttribute("d", on ? "M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" : "M8 5v14l11-7z");
+  });
+}
+els.playBtn.addEventListener("click", () => {
+  if (els.player.paused) els.player.play().catch((err) => showError(`play: ${err}`));
+  else els.player.pause();
+});
+els.seek.addEventListener("input", () => {
+  els.player.currentTime = clip.start + Number(els.seek.value);
+});
+// Space plays and pauses, except while typing.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== " " || e.target.closest("input, textarea, select, button, [role=option], tr[data-i]")) return;
+  if (els.playBtn.disabled) return;
+  e.preventDefault();
+  els.playBtn.click();
+});
+
+async function loadArtists() {
+  const id = ++seq.artists;
+  const list = await call("list_artists");
+  if (!list || id !== seq.artists) return;
+  renderArtists(list);
+  return list;
+}
+
+async function selectArtist(name) {
+  leaveFolder();
+  artist = name;
+  album = null;
+  picked.artists = new Set([name]);
+  picked.albums.clear();
+  clearError();
+  markRows();
+  resetTracks();
+  const id = ++seq.albums;
+  seq.tracks++;
+  const list = await call("list_albums", { artist: name });
+  if (!list || id !== seq.albums) return;
+  renderAlbums(list);
+  if (list.length === 1 && !searching) selectAlbum(list[0].album);
+}
+
+async function selectAlbum(name) {
+  leaveFolder();
+  album = name;
+  picked.albums = new Set([name]);
+  clearError();
+  markRows();
+  if (searching) return;
+  const id = ++seq.tracks;
+  const list = await call("list_tracks", { artist, album: name });
+  if (!list || id !== seq.tracks || searching) return;
+  renderTracks(list, false);
+}
+
+// Search fills all three panes; picking an artist or album leaves search and opens it.
+const heads = { artists: $("#artists-h"), albums: $("#albums-h") };
+
+async function runSearch(q) {
+  const id = ++seq.tracks;
+  seq.albums++;
+  const hits = await call("search_all", { query: q });
+  if (!hits || id !== seq.tracks || !searching) return;
+  heads.artists.textContent = `Artists (${hits.artists.length})`;
+  heads.albums.textContent = `Albums (${hits.albums.length})`;
+  els.tracksHead.textContent = `Tracks (${hits.tracks.length})`;
+  if (!hits.artists.length) empty(els.artists, "No matches");
+  else
+    els.artists.replaceChildren(
+      ...hits.artists.map((a) =>
+        pickRow("artists", a.name, () => openHit(a.name), el("span", "grow", a.name), el("span", "meta", String(a.track_count))),
+      ),
+    );
+  if (!hits.albums.length) empty(els.albums, "No matches");
+  else
+    els.albums.replaceChildren(
+      ...hits.albums.map((a) => {
+        const text = el("span", "grow");
+        text.append(el("span", "name", a.album), el("span", "meta", [a.artist, a.year].filter(Boolean).join(" · ")));
+        return pickRow("albums", a.album, () => openHit(a.artist, a.album), cover(a.cover_path), text);
+      }),
+    );
+  renderTracks(hits.tracks, true);
+}
+
+async function openHit(name, albumName) {
+  els.query.value = "";
+  searching = false;
+  heads.artists.textContent = "Artists";
+  heads.albums.textContent = "Albums";
+  els.tracksHead.textContent = "Tracks";
+  await loadArtists();
+  await selectArtist(name);
+  if (albumName != null && album !== albumName) selectAlbum(albumName);
+}
+
+async function restoreAlbumView() {
+  heads.artists.textContent = "Artists";
+  heads.albums.textContent = "Albums";
+  els.tracksHead.textContent = "Tracks";
+  await loadArtists();
+  if (artist == null) {
+    els.albums.replaceChildren();
+    return resetTracks();
+  }
+  const albums = await call("list_albums", { artist });
+  if (albums && !searching) renderAlbums(albums);
+  markRows();
+  if (album == null) return resetTracks();
+  const id = ++seq.tracks;
+  const list = await call("list_tracks", { artist, album });
+  if (!list || id !== seq.tracks || searching) return;
+  renderTracks(list, false);
+}
+
+let timer;
+els.query.addEventListener("input", () => {
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    const q = els.query.value.trim();
+    clearError();
+    searching = q !== "";
+    if (searching) leaveFolder();
+    if (searching) runSearch(q);
+    else restoreAlbumView();
+  }, 250);
+});
+
+listen("scan-progress", (e) => {
+  const { done, total } = e.payload;
+  els.progress.max = Math.max(total, 1);
+  els.progress.value = done;
+}).catch((err) => showError(`scan-progress: ${err}`));
+
+const baseName = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
+
+function showRoot() {
+  els.pick.textContent = root ? "Change" : "Choose folder";
+  els.rescan.hidden = !root;
+  els.sourceName.textContent = root ? baseName(root) : "None chosen";
+  els.sourceName.title = root;
+}
+
+// Folder tree from the indexed paths: <details> per folder, a button to open it.
+async function loadTree() {
+  if (!root) return els.tree.replaceChildren(el("p", "meta", "No folder chosen"));
+  const list = await call("list_folders");
+  if (!list) return;
+  const sep = root.includes("\\") ? "\\" : "/";
+  const top = { path: root, kids: new Map(), count: 0 };
+  for (const [dir, n] of list) {
+    if (dir !== root && !dir.startsWith(root + sep)) continue;
+    let node = top;
+    node.count += n;
+    const parts = dir.slice(root.length).split(sep).filter(Boolean);
+    for (const part of parts) {
+      if (!node.kids.has(part)) node.kids.set(part, { path: node.path + sep + part, kids: new Map(), count: 0 });
+      node = node.kids.get(part);
+      node.count += n;
+    }
+  }
+  const open = new Set([...els.tree.querySelectorAll("details[open]")].map((d) => d.dataset.path));
+  els.tree.replaceChildren(treeNode(baseName(root), top, open, true));
+}
+
+function treeNode(name, node, open, isRoot) {
+  const btn = el("button", "tree-pick", name);
+  btn.type = "button";
+  btn.dataset.path = node.path;
+  btn.title = `${node.path} (${node.count} tracks)`;
+  btn.setAttribute("aria-pressed", String(folder === node.path));
+  btn.addEventListener("click", () => openFolder(node.path));
+  if (!node.kids.size) {
+    const leaf = el("div", "tree-leaf");
+    leaf.append(btn);
+    return leaf;
+  }
+  const d = document.createElement("details");
+  d.dataset.path = node.path;
+  d.open = isRoot || open.has(node.path);
+  const sum = document.createElement("summary");
+  sum.append(btn);
+  const kids = [...node.kids].sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
+  d.append(sum, ...kids.map(([n, k]) => treeNode(n, k, open, false)));
+  return d;
+}
+
+async function openFolder(dir) {
+  folder = dir;
+  location.hash = "#library";
+  els.query.value = "";
+  searching = false;
+  for (const b of els.tree.querySelectorAll("button[data-path]")) b.setAttribute("aria-pressed", String(b.dataset.path === dir));
+  els.tracksHead.textContent = baseName(dir);
+  const id = ++seq.tracks;
+  const list = await call("list_folder_tracks", { dir });
+  if (!list || id !== seq.tracks || folder !== dir) return;
+  renderTracks(list, true);
+}
+
+function leaveFolder() {
+  if (folder == null) return;
+  folder = null;
+  for (const b of els.tree.querySelectorAll("button[aria-pressed=true]")) b.setAttribute("aria-pressed", "false");
+}
+
+async function scan() {
+  els.pick.disabled = els.rescan.disabled = true;
+  els.status.textContent = "Scanning…";
+  els.progress.value = 0;
+  els.progress.hidden = false;
+  try {
+    const stats = await call("scan_library");
+    if (stats) {
+      els.status.textContent = `${stats.total} tracks (${stats.added} new, ${stats.updated} updated, ${stats.removed} removed)`;
+      await Promise.all([loadArtists(), loadTree()]);
+    } else {
+      els.status.textContent = "";
+    }
+  } finally {
+    els.progress.hidden = true;
+    els.pick.disabled = els.rescan.disabled = false;
+  }
+}
+
+async function chooseFolder() {
+  if (els.pick.disabled) return;
+  clearError();
+  const dir = await call("pick_root");
+  if (dir) {
+    root = dir;
+    folder = null;
+    showRoot();
+    location.hash = "#library";
+    await scan();
+  }
+}
+
+els.pick.addEventListener("click", chooseFolder);
+els.rescan.addEventListener("click", scan);
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "o") {
+    e.preventDefault();
+    chooseFolder();
+  }
+});
+
+// Re-run the current view so edits and renames show up.
+async function refresh() {
+  const done = [loadArtists(), loadTree()];
+  if (folder != null) done.push(openFolder(folder));
+  else if (searching) done.push(runSearch(els.query.value.trim()));
+  else if (artist != null) {
+    const id = ++seq.albums;
+    const list = await call("list_albums", { artist });
+    if (list && id === seq.albums) renderAlbums(list);
+    if (album != null) done.push(restoreAlbumView());
+  }
+  await Promise.all(done);
+}
+
+for (const b of document.querySelectorAll("[data-close]")) {
+  b.addEventListener("click", () => b.closest("dialog").close());
+}
+
+// Tag panel: always shows the selected tracks. Field names match the track objects and TagEdits.
+const FIELDS = ["title", "artist", "album_artist", "album", "year", "track_no", "disc_no", "genre"];
+// Keys match EXTRA in tagedit.rs.
+const EXTRA = {
+  composer: "Composer",
+  lyricist: "Lyricist",
+  conductor: "Conductor",
+  remixer: "Remixer",
+  label: "Label",
+  isrc: "ISRC",
+  copyright: "Copyright",
+  comment: "Comment",
+  lyrics: "Lyrics",
+};
+const dirty = new Set();
+let editPaths = [];
+// Pending cover change until Save: { path } sets one, { remove: true } removes it.
+let coverChange = null;
+let editTracks = [];
+let coverWhole = true;
+try {
+  coverWhole = localStorage.getItem("coverWhole") !== "0";
+} catch {}
+let panelSeq = 0;
+let asking = false;
+
+const samePaths = (a, b) => a.length === b.length && a.every((p, i) => p === b[i]);
+
+// Shared value, or "Mixed" when tracks differ. Only touched fields are ever written.
+function fill(input, values) {
+  const set = new Set(values);
+  const mixed = set.size > 1;
+  input.value = mixed ? "" : [...set][0];
+  input.dataset.orig = input.value;
+  input.placeholder = mixed ? "Mixed" : "";
+  input.toggleAttribute("data-mixed", mixed);
+  delete input.dataset.dirty;
+}
+
+// Each field row: a tick box, then the label with its input. Ticked rows share menu actions.
+// Field row: name line (tick box, name, remove) above the input. Ticked rows share menu actions.
+function fieldRow(label) {
+  const input = label.querySelector("[name]");
+  const name = label.firstChild.textContent.trim();
+  const row = el("div", label.classList.contains("wide") ? "field wide" : "field");
+  const head = el("div", "field-head");
+  const tick = document.createElement("input");
+  tick.type = "checkbox";
+  tick.className = "tick";
+  tick.setAttribute("aria-label", `Select ${name}`);
+  const title = el("label", "field-name", name);
+  input.id ||= `f-${input.name}`;
+  title.htmlFor = input.id;
+  const x = el("button", "icon-btn field-x", "×");
+  x.type = "button";
+  x.title = input.name in EXTRA ? `Remove ${name}` : `Clear ${name}`;
+  x.setAttribute("aria-label", x.title);
+  x.addEventListener("click", () => (input.name in EXTRA ? removeField(row) : clearField(row)));
+  head.append(tick, title, x);
+  if (label.parentNode) label.replaceWith(row);
+  row.append(head, input);
+  return row;
+}
+
+
+function extraRow(name, values) {
+  const label = el("label", name === "lyrics" ? "wide" : "", EXTRA[name]);
+  const input = document.createElement(name === "lyrics" ? "textarea" : "input");
+  if (name === "lyrics") input.rows = 8;
+  else input.type = "text";
+  input.name = name;
+  input.autocomplete = "off";
+  fill(input, values);
+  label.append(input);
+  return fieldRow(label);
+}
+
+// EXTRA is declared after the built-in rows run, so wrap them here.
+for (const l of [...els.editForm.querySelectorAll(".fields > label")]) fieldRow(l);
+
+const extraInput = (name) => els.extraFields.querySelector(`[name="${name}"]`);
+const addable = () => Object.keys(EXTRA).filter((n) => !extraInput(n) || extraInput(n).closest(".field").hidden);
+
+function fillAddField() {
+  els.addField.disabled = !addable().length;
+}
+
+// Native menus (Tauri): cut/copy/paste work in them, and they look like the rest of macOS.
+const { Menu } = window.__TAURI__.menu;
+async function popMenu(items) {
+  try {
+    const menu = await Menu.new({ items });
+    await menu.popup();
+  } catch (err) {
+    showError(`menu: ${err}`);
+  }
+}
+
+function markField(input) {
+  dirty.add(input.name);
+  input.dataset.dirty = "";
+  setDirty(true);
+}
+
+function clearField(row) {
+  const input = row.querySelector("[name]");
+  input.value = "";
+  input.placeholder = "";
+  markField(input);
+}
+
+function revertField(row) {
+  const input = row.querySelector("[name]");
+  input.value = input.dataset.orig ?? "";
+  input.placeholder = input.hasAttribute("data-mixed") ? "Mixed" : "";
+  dirty.delete(input.name);
+  delete input.dataset.dirty;
+  if (row.parentElement === els.extraFields && input.dataset.orig === "" && !input.hasAttribute("data-mixed")) row.hidden = true;
+  setDirty(dirty.size > 0 || Boolean(coverChange));
+  fillAddField();
+}
+
+// Removing an extra field clears that tag on Save; the row hides until added again.
+function removeField(row) {
+  clearField(row);
+  row.hidden = true;
+  fillAddField();
+}
+
+function fieldMenu(row) {
+  const ticked = [...els.editForm.querySelectorAll(".tick:checked")].map((t) => t.closest(".field"));
+  const targets = ticked.includes(row) ? ticked : [row];
+  const n = targets.length;
+  const many = (one, more) => (n > 1 ? `${more} ${n} fields` : one);
+  const extra = targets.every((r) => r.parentElement === els.extraFields);
+  const ticks = [...els.editForm.querySelectorAll(".field:not([hidden]) .tick")];
+  popMenu([
+    { text: many("Clear", "Clear"), action: () => targets.forEach(clearField) },
+    { text: many("Revert", "Revert"), enabled: targets.some((r) => r.querySelector("[data-dirty]")), action: () => targets.forEach(revertField) },
+    ...(extra ? [{ text: many("Remove field", "Remove"), action: () => targets.forEach(removeField) }] : []),
+    { item: "Separator" },
+    { text: "Select all fields", action: () => ticks.forEach((t) => (t.checked = true)) },
+    { text: "Clear selection", enabled: ticked.length > 0, action: () => ticks.forEach((t) => (t.checked = false)) },
+    { item: "Separator" },
+    { item: "Cut" },
+    { item: "Copy" },
+    { item: "Paste" },
+  ]);
+}
+
+els.editForm.addEventListener("contextmenu", (e) => {
+  const row = e.target.closest(".field");
+  if (!row) return;
+  e.preventDefault();
+  fieldMenu(row);
+});
+// Double-click on the field's name (not inside the text box, where it selects a word).
+els.editForm.addEventListener("dblclick", (e) => {
+  const row = e.target.closest(".field");
+  if (row && !e.target.closest("input, textarea")) fieldMenu(row);
+});
+
+function setDirty(on) {
+  els.editSave.disabled = els.editRevert.disabled = !on;
+}
+
+async function loadPanel(force = false) {
+  const current = () => shown.filter((t) => selected.has(t.path)).map((t) => t.path);
+  if (!force && samePaths(current(), editPaths)) return;
+  if (!force && (dirty.size || coverChange)) {
+    if (asking) return;
+    asking = true;
+    const drop = await window.__TAURI__.dialog.ask("Discard unsaved tag changes?", { kind: "warning" });
+    asking = false;
+    // Go back to the edited tracks if they are still on screen.
+    if (!drop && editPaths.every((p) => shown.some((t) => t.path === p))) {
+      selected.clear();
+      for (const p of editPaths) selected.add(p);
+      return syncSelection();
+    }
+  }
+  const sel = shown.filter((t) => selected.has(t.path));
+  const paths = sel.map((t) => t.path);
+  const id = ++panelSeq;
+  editPaths = paths;
+  editTracks = sel;
+  coverChange = null;
+  dirty.clear();
+  setDirty(false);
+  clearError(els.editError);
+  els.tagsHint.hidden = sel.length > 0;
+  els.editForm.hidden = sel.length === 0;
+  els.tagBar.hidden = els.editForm.hidden;
+  const one = sel.length === 1 ? sel[0].path : "";
+  els.fileInfo.hidden = true;
+  if (!sel.length) return;
+  els.editCount.textContent = `${sel.length} ${sel.length === 1 ? "track" : "tracks"}`;
+  els.coverName.textContent = "";
+  for (const f of FIELDS) fill(els.editForm.elements[f], sel.map((t) => String(t[f] ?? "")));
+  showCurrentCover();
+  els.extraFields.replaceChildren();
+  const [extras, info] = await Promise.all([
+    call("read_tags", { paths }, els.editError),
+    one ? call("file_info", { path: one }, els.editError) : null,
+  ]);
+  if (id !== panelSeq) return;
+  if (info) renderInfo(one, info);
+  if (!extras) return fillAddField();
+  const rows = Object.keys(EXTRA)
+    .filter((n) => extras.some((x) => x[n] != null))
+    .map((n) => extraRow(n, extras.map((x) => x[n] ?? "")));
+  els.extraFields.replaceChildren(...rows);
+  fillAddField();
+}
+
+const when = (s) => (s == null ? "" : new Date(s * 1000).toLocaleString());
+
+function renderInfo(path, i) {
+  const rows = [
+    ["File", path.split(/[\\/]/).pop()],
+    ["Format", i.format],
+    ["Tag", i.tag],
+    ["Bitrate", i.bitrate && `${i.bitrate} kbps`],
+    ["Sample rate", i.sample_rate && `${i.sample_rate / 1000} kHz`],
+    ["Bit depth", i.bit_depth && `${i.bit_depth}-bit`],
+    ["Channels", i.channels],
+    ["Size", `${(i.size / 1048576).toFixed(1)} MB`],
+    ["Modified", when(i.modified)],
+    ["Folder modified", when(i.folder_modified)],
+  ].filter(([, v]) => v);
+  els.fileInfo.replaceChildren(
+    ...rows.map(([k, v]) => {
+      const d = el("div");
+      d.append(el("dt", "", k), el("dd", "", String(v)));
+      return d;
+    }),
+  );
+  els.fileInfo.hidden = false;
+}
+
+function addField(name) {
+  let input = extraInput(name);
+  if (input) input.closest(".field").hidden = false;
+  else {
+    els.extraFields.append(extraRow(name, [""]));
+    input = extraInput(name);
+  }
+  fillAddField();
+  input.focus();
+}
+
+els.addField.addEventListener("click", () => popMenu(addable().map((n) => ({ text: EXTRA[n], action: () => addField(n) }))));
+
+// A flag per field, not a string compare: typing then clearing a Mixed field means "clear it".
+els.editForm.addEventListener("input", (e) => {
+  const name = e.target.name;
+  if (!FIELDS.includes(name) && !(name in EXTRA)) return;
+  dirty.add(name);
+  e.target.dataset.dirty = "";
+  setDirty(true);
+});
+
+els.editRevert.addEventListener("click", () => loadPanel(true));
+
+const COVER_EXT = ["jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff"];
+
+// Shows the new image in the cover box right away; it is written on Save.
+function stageCover(file) {
+  coverChange = { path: file };
+  els.coverName.textContent = `New: ${file.split(/[\\/]/).pop()}`;
+  const img = document.createElement("img");
+  img.alt = "";
+  img.src = convertFileSrc(file);
+  els.tagCover.replaceChildren(img);
+  setDirty(true);
+  coverButtons();
+}
+
+function showCurrentCover() {
+  const covers = new Set(editTracks.map((t) => t.cover_path ?? ""));
+  els.tagCover.replaceChildren(...cover(covers.size === 1 ? [...covers][0] : null).childNodes);
+  coverButtons();
+}
+
+function coverButtons() {
+  const has = editTracks.some((t) => t.has_cover || t.cover_path);
+  els.coverRemove.disabled = coverChange?.remove || (!has && !coverChange?.path);
+  els.coverUndo.hidden = !coverChange;
+  els.coverPick.setAttribute("aria-label", has ? "Change cover image" : "Choose cover image");
+  els.coverPick.title = has ? "Change image" : "Choose image";
+}
+
+els.coverPick.addEventListener("click", pickCover);
+els.coverRemove.addEventListener("click", () => {
+  coverChange = { remove: true };
+  els.tagCover.replaceChildren();
+  els.coverName.textContent = "Cover will be removed";
+  setDirty(true);
+  coverButtons();
+});
+els.coverUndo.addEventListener("click", () => {
+  coverChange = null;
+  showCurrentCover();
+  els.coverName.textContent = "";
+  setDirty(dirty.size > 0);
+  coverButtons();
+});
+els.coverAlbum.checked = coverWhole;
+els.coverAlbum.addEventListener("change", () => {
+  coverWhole = els.coverAlbum.checked;
+  try {
+    localStorage.setItem("coverWhole", coverWhole ? "1" : "0");
+  } catch {}
+});
+
+async function pickCover() {
+  clearError(els.editError);
+  try {
+    const file = await window.__TAURI__.dialog.open({
+      multiple: false,
+      directory: false,
+      filters: [{ name: "Images", extensions: COVER_EXT }],
+    });
+    if (file) stageCover(file);
+  } catch (err) {
+    showError(`open: ${err}`, els.editError);
+  }
+}
+
+// Files dropped from Finder arrive as Tauri window events with real paths, not HTML drop events.
+function overCover(pos) {
+  if (els.editForm.hidden) return false;
+  const r = els.tagCover.closest(".art-box").getBoundingClientRect();
+  const x = pos.x / devicePixelRatio;
+  const y = pos.y / devicePixelRatio;
+  return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+}
+const dropZone = () => els.tagCover.closest(".art-box");
+listen("tauri://drag-over", (e) => dropZone().classList.toggle("drop", overCover(e.payload.position)));
+listen("tauri://drag-leave", () => dropZone().classList.remove("drop"));
+listen("tauri://drag-drop", (e) => {
+  dropZone().classList.remove("drop");
+  if (!overCover(e.payload.position)) return;
+  const file = (e.payload.paths ?? []).find((p) => COVER_EXT.includes(p.split(".").pop().toLowerCase()));
+  clearError(els.editError);
+  if (file) stageCover(file);
+  else showError("Drop a JPG, PNG, GIF, BMP or TIFF image.", els.editError);
+});
+
+els.editForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const edits = { extra: {} };
+  for (const f of dirty) {
+    if (f in EXTRA) edits.extra[f] = els.editForm.elements[f].value;
+    else edits[f] = els.editForm.elements[f].value;
+  }
+  if (!dirty.size && !coverChange) return;
+  els.editSave.disabled = true;
+  clearError(els.editError);
+  let ok = true;
+  if (dirty.size) {
+    ok = (await call("write_tags", { paths: editPaths, edits }, els.editError)) !== undefined;
+  }
+  if (ok && coverChange) {
+    const n = await call("set_cover", { paths: editPaths, imagePath: coverChange.path ?? null, wholeAlbum: coverWhole }, els.editError);
+    ok = n !== undefined;
+    if (ok) els.status.textContent = `Cover ${coverChange.path ? "set on" : "removed from"} ${plural(n, "track")}`;
+  }
+  if (!ok) return (els.editSave.disabled = false);
+  dirty.clear();
+  coverChange = null;
+  await refresh();
+  await loadPanel(true);
+});
+
+// Table view: one row per track, one cell per tag. Edits stay in gridEdits until Save.
+const LABELS = { title: "Title", artist: "Artist", album_artist: "Album artist", album: "Album", year: "Year", track_no: "Track", disc_no: "Disc", genre: "Genre" };
+const NUMS = new Set(["year", "track_no", "disc_no"]);
+const gridEdits = new Map();
+let gridOn = false;
+
+function gridCount() {
+  const n = gridEdits.size;
+  els.gridSave.disabled = els.gridRevert.disabled = n === 0;
+  els.gridSave.textContent = n ? `Save ${n} ${n === 1 ? "track" : "tracks"}` : "Save";
+}
+
+function renderGrid() {
+  els.gridRows.replaceChildren(
+    ...shown.map((t) => {
+      const tr = document.createElement("tr");
+      for (const f of FIELDS) {
+        const input = document.createElement("input");
+        input.type = "text";
+        input.name = f;
+        input.autocomplete = "off";
+        input.dataset.path = t.path;
+        if (NUMS.has(f)) {
+          input.inputMode = "numeric";
+          input.className = "num";
+        }
+        input.setAttribute("aria-label", `${LABELS[f]}, ${t.title || "Untitled"}`);
+        const edited = gridEdits.get(t.path)?.[f];
+        input.value = edited ?? String(t[f] ?? "");
+        if (edited != null) input.dataset.dirty = "";
+        const td = document.createElement("td");
+        td.append(input);
+        tr.append(td);
+      }
+      return tr;
+    }),
+  );
+  gridCount();
+}
+
+els.gridRows.addEventListener("input", (e) => {
+  const { path } = e.target.dataset;
+  const edits = gridEdits.get(path) ?? {};
+  edits[e.target.name] = e.target.value;
+  gridEdits.set(path, edits);
+  e.target.dataset.dirty = "";
+  gridCount();
+});
+
+els.gridToggle.addEventListener("click", () => {
+  gridOn = !gridOn;
+  els.gridToggle.setAttribute("aria-pressed", String(gridOn));
+  els.gridToggle.textContent = gridOn ? "Table ✓" : "Table";
+  els.panes.classList.toggle("wide", gridOn);
+  els.tracks.hidden = gridOn;
+  els.grid.hidden = els.gridActions.hidden = !gridOn;
+  if (gridOn) renderGrid();
+});
+
+els.gridRevert.addEventListener("click", () => {
+  gridEdits.clear();
+  renderGrid();
+});
+
+// One write per track; a failed track keeps its edits so nothing typed is lost.
+els.gridSave.addEventListener("click", async () => {
+  els.gridSave.disabled = true;
+  clearError();
+  const errors = [];
+  for (const [path, edits] of [...gridEdits]) {
+    try {
+      await invoke("write_tags", { paths: [path], edits });
+      gridEdits.delete(path);
+    } catch (err) {
+      errors.push(`${path}: ${err}`);
+    }
+  }
+  if (errors.length) showError(errors.join("\n"));
+  await refresh();
+  gridCount();
+});
+
+// Add picked artists, albums or tracks to a playlist.
+let sendPaths = [];
+
+async function scopePaths() {
+  if (scope === "tracks") return shown.filter((t) => selected.has(t.path)).map((t) => t.path);
+  let albums = [...picked.albums].map((al) => [artist, al]);
+  if (scope === "artists") {
+    const lists = await Promise.all([...picked.artists].map((ar) => call("list_albums", { artist: ar })));
+    if (lists.some((l) => !l)) return null;
+    albums = [...picked.artists].flatMap((ar, k) => lists[k].map((a) => [ar, a.album]));
+  }
+  const lists = await Promise.all(albums.map(([ar, al]) => call("list_tracks", { artist: ar, album: al })));
+  if (lists.some((l) => !l)) return null;
+  return lists.flat().map((t) => t.path);
+}
+
+function openSend(paths, names, preferNew = false) {
+  sendPaths = paths;
+  clearError(els.sendError);
+  els.sendCount.textContent = plural(paths.length, "track");
+  const fresh = el("option", "", "New playlist…");
+  fresh.value = "";
+  els.sendTo.replaceChildren(...names.map((n) => el("option", "", n)), fresh);
+  if (preferNew) els.sendTo.value = "";
+  els.sendNew.value = "";
+  els.sendNewRow.hidden = els.sendTo.value !== "";
+  els.sendDlg.showModal();
+  if (!els.sendNewRow.hidden) els.sendNew.focus();
+}
+
+els.sendOpen.addEventListener("click", async () => {
+  clearError();
+  const [paths, names] = await Promise.all([scopePaths(), call("list_playlists")]);
+  if (paths && names) openSend(paths, names);
+});
+
+els.sendTo.addEventListener("change", () => {
+  els.sendNewRow.hidden = els.sendTo.value !== "";
+  if (!els.sendNewRow.hidden) els.sendNew.focus();
+});
+
+// Appends to a saved playlist (or creates it), skipping songs already in it.
+async function addToPlaylist(name, paths, isNew = false, out = els.error) {
+  const entries = isNew ? [] : await call("read_playlist", { name }, out);
+  if (!entries) return false;
+  const have = new Set(entries.map((x) => x.path));
+  const add = paths.filter((p) => !have.has(p) && have.add(p));
+  const ok = (await call("save_playlist", { name, paths: [...entries.map((x) => x.path), ...add] }, out)) !== undefined;
+  if (!ok) return false;
+  const msg = add.length ? `Added ${plural(add.length, "track")} to ${name}` : `Already in ${name}`;
+  els.status.textContent = msg;
+  els.plStatus.textContent = msg;
+  if (plName === name && !plDirty) {
+    plName = null;
+    plSelect(name);
+  }
+  plLoadList();
+  return true;
+}
+
+els.sendForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  clearError(els.sendError);
+  const existing = [...els.sendTo.options].map((o) => o.value).filter(Boolean);
+  let name = els.sendTo.value;
+  const isNew = !name;
+  if (isNew) {
+    name = els.sendNew.value.trim();
+    if (!name) return showError("Give the playlist a name.", els.sendError);
+    if (existing.includes(name)) return showError(`"${name}" already exists. Pick it from the list.`, els.sendError);
+  }
+  els.sendOk.disabled = true;
+  const ok = await addToPlaylist(name, sendPaths, isNew, els.sendError);
+  els.sendOk.disabled = false;
+  if (ok) els.sendDlg.close();
+});
+
+async function playlistSubmenu(paths, exclude = null) {
+  const names = ((await call("list_playlists")) ?? []).filter((n) => n !== exclude);
+  return {
+    text: exclude == null ? "Add to playlist" : "Add to another playlist",
+    items: [
+      ...names.map((n) => ({ text: n, action: () => addToPlaylist(n, paths) })),
+      ...(names.length ? [{ item: "Separator" }] : []),
+      { text: "New playlist…", action: () => openSend(paths, names, true) },
+    ],
+  };
+}
+
+// Right-click menus. A right-click outside the selection selects just that row first.
+// Right-click on a row outside the selection picks that row; anywhere else in the list
+// (or on a selected row) acts on the whole selection.
+async function trackMenu(e) {
+  const li = e.target.closest("li.track");
+  if (!li && !selected.size) return;
+  e.preventDefault();
+  if (li) {
+    const i = Number(li.dataset.i);
+    if (!selected.has(shown[i].path)) {
+      selected.clear();
+      selected.add(shown[i].path);
+      anchor = i;
+    }
+    cur = i;
+  }
+  scope = "tracks";
+  syncSelection();
+  const paths = shown.filter((t) => selected.has(t.path)).map((t) => t.path);
+  const n = paths.length;
+  const first = li ? shown[Number(li.dataset.i)] : shown.find((t) => selected.has(t.path));
+  popMenu([
+    { text: n > 1 ? "Play first" : "Play", action: () => play(first) },
+    await playlistSubmenu(paths),
+    { item: "Separator" },
+    { text: n > 1 ? `Edit tags of ${n} tracks` : "Edit tags", action: () => els.editForm.elements.title.focus() },
+    { text: n > 1 ? `Rename ${n} files…` : "Rename file…", enabled: !els.renameOpen.disabled, action: () => els.renameOpen.click() },
+  ]);
+}
+els.tracks.addEventListener("contextmenu", trackMenu);
+// Double-click on empty space below the rows opens the same menu for the selection.
+els.tracks.addEventListener("dblclick", (e) => {
+  if (!e.target.closest("li.track") && selected.size) trackMenu(e);
+});
+
+for (const [list, kind] of [[els.artists, "artists"], [els.albums, "albums"]]) {
+  list.addEventListener("contextmenu", async (e) => {
+    const b = e.target.closest("button[data-name]");
+    if (!b) return;
+    e.preventDefault();
+    scope = kind;
+    if (!picked[kind].has(b.dataset.name)) picked[kind] = new Set([b.dataset.name]);
+    markRows();
+    const paths = await scopePaths();
+    if (paths) popMenu([await playlistSubmenu(paths)]);
+  });
+}
+
+// Rename files. Nothing moves until Apply.
+const DEFAULT_PATTERN = "%{albumartist}/%{year} - %{album}/%{track} %{title}";
+let renamePaths = [];
+let renameSeq = 0;
+let renameTimer;
+
+const rel = (p) => (root && p.startsWith(root) ? p.slice(root.length).replace(/^[\\/]+/, "") : p);
+
+async function previewRename() {
+  const id = ++renameSeq;
+  clearError(els.renameError);
+  const rows = await call(
+    "preview_rename",
+    { paths: renamePaths, pattern: els.renamePattern.value },
+    els.renameError,
+  );
+  if (id !== renameSeq) return;
+  if (!rows) {
+    els.renameRows.replaceChildren();
+    els.renameApply.disabled = true;
+    return;
+  }
+  els.renameRows.replaceChildren(
+    ...rows.map((r) => {
+      const tr = el("tr", r.conflict ? "conflict" : "");
+      tr.append(el("td", "", rel(r.from)), el("td", "", rel(r.to) + (r.conflict ? " (conflict, skipped)" : "")));
+      return tr;
+    }),
+  );
+  els.renameApply.disabled = rows.every((r) => r.from === r.to);
+}
+
+els.renameOpen.addEventListener("click", () => {
+  renamePaths = shown.filter((t) => selected.has(t.path)).map((t) => t.path);
+  if (!renamePaths.length) return;
+  if (!els.renamePattern.value) els.renamePattern.value = DEFAULT_PATTERN;
+  els.renameRows.replaceChildren();
+  els.renameApply.disabled = true;
+  els.renameDlg.showModal();
+  previewRename();
+});
+
+els.renamePattern.addEventListener("input", () => {
+  els.renameApply.disabled = true;
+  clearTimeout(renameTimer);
+  renameTimer = setTimeout(previewRename, 250);
+});
+
+// Enter in the pattern box must not apply the rename.
+els.renamePattern.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") e.preventDefault();
+});
+
+els.renameForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  clearTimeout(renameTimer);
+  els.renameApply.disabled = true;
+  const pattern = els.renamePattern.value;
+  try {
+    await invoke("apply_rename", { paths: renamePaths, pattern });
+  } catch (err) {
+    // Some files may have moved: reload, then preview what is left.
+    await refresh();
+    renamePaths = shown.filter((t) => selected.has(t.path)).map((t) => t.path);
+    await previewRename();
+    return showError(`apply_rename: ${err}`, els.renameError);
+  }
+  await refresh();
+  els.renameDlg.close();
+});
+
+// Match an album to MusicBrainz. Nothing is written until Apply, and Apply waits for the diff.
+let matchTracks = [];
+let matchMbid = "";
+let matchBusy = false;
+let matchSeq = 0;
+let matchRows = [];
+
+const dirOf = (p) => p.slice(0, Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")));
+
+// Album folder for cover.jpg: the shared dir, or the parent when tracks sit in disc subfolders.
+// Anything messier falls back to the first track's dir, never a broader one.
+function coverDir(paths) {
+  const dirs = [...new Set(paths.map(dirOf))];
+  if (dirs.length === 1) return dirs[0];
+  const parents = new Set(dirs.map(dirOf));
+  return parents.size === 1 && !parents.has("") ? [...parents][0] : dirs[0];
+}
+const base = (p) => p.slice(Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")) + 1);
+
+function setMatchBusy(on) {
+  matchBusy = on;
+  els.matchCancel.disabled = on;
+  els.matchCover.disabled = on;
+  for (const b of els.matchList.querySelectorAll("button")) b.disabled = on;
+  els.matchApply.disabled = on || !matchRows.length;
+}
+
+function resetMatch() {
+  matchSeq++;
+  matchRows = [];
+  matchMbid = "";
+  els.matchList.replaceChildren();
+  els.matchDiff.replaceChildren();
+  els.matchDiff.hidden = els.matchCoverRow.hidden = els.matchNote.hidden = true;
+  els.matchNote.textContent = "";
+  els.matchStatus.textContent = "";
+  els.matchCover.checked = true;
+  clearError(els.matchError);
+  setMatchBusy(false);
+}
+
+els.matchOpen.addEventListener("click", async () => {
+  if (matchBusy || artist == null || album == null) return;
+  resetMatch();
+  els.matchDlg.showModal();
+  const id = matchSeq;
+  setMatchBusy(true);
+  els.matchStatus.textContent = "Searching MusicBrainz...";
+  const [list, cands] = await Promise.all([
+    call("list_tracks", { artist, album }, els.matchError),
+    call("match_album", { artist, album }, els.matchError),
+  ]);
+  if (id !== matchSeq) return;
+  setMatchBusy(false);
+  els.matchStatus.textContent = "";
+  if (!list || !cands) return;
+  matchTracks = list;
+  if (!cands.length) return void (els.matchStatus.textContent = "No matches");
+  els.matchStatus.textContent = "Pick the release that matches this album.";
+  els.matchList.replaceChildren(
+    ...cands.map((c) => {
+      const text = el("span", "grow");
+      const sub = [c.artist, c.date, c.track_count != null ? `${c.track_count} tracks` : ""].filter(Boolean).join(" · ");
+      text.append(el("span", "name", c.title || "Untitled"), el("span", "meta", sub));
+      const li = row(false, () => pickRelease(c.id, li), text, el("span", "meta", `${Math.round(c.score * 100)}%`));
+      return li;
+    }),
+  );
+});
+
+async function pickRelease(mbid, li) {
+  if (matchBusy) return;
+  const id = ++matchSeq;
+  matchRows = [];
+  matchMbid = mbid;
+  for (const b of els.matchList.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.parentNode === li));
+  els.matchDiff.hidden = els.matchCoverRow.hidden = els.matchNote.hidden = true;
+  clearError(els.matchError);
+  setMatchBusy(true);
+  const proposed = await call("release_tags", { artist, album, releaseMbid: mbid }, els.matchError);
+  if (id !== matchSeq) return;
+  const rows = proposed && (await buildDiff(proposed));
+  if (id !== matchSeq) return;
+  if (rows) {
+    matchRows = rows;
+    renderDiff(rows);
+  }
+  setMatchBusy(false);
+}
+
+// Only fields the release supplies are compared; the rest stay untouched.
+async function buildDiff(proposed) {
+  const byPath = new Map(matchTracks.map((t) => [t.path, t]));
+  const rows = [];
+  for (const p of proposed) {
+    const t = byPath.get(p.path);
+    if (!t) continue;
+    const fields = FIELDS.filter((f) => p.edits[f] != null);
+    const current = {};
+    const next = {};
+    for (const f of fields) {
+      current[f] = t[f] == null ? null : String(t[f]);
+      next[f] = p.edits[f];
+    }
+    const diffs = await call("diff_tags", { current, proposed: next }, els.matchError);
+    if (!diffs) return null;
+    rows.push({ path: p.path, diffs: diffs.filter((d) => fields.includes(d.field)) });
+  }
+  return rows;
+}
+
+function renderDiff(rows) {
+  const table = el("table");
+  const head = el("tr");
+  for (const h of ["Track", "Field", "Old", "New"]) {
+    const th = el("th", "", h);
+    th.scope = "col";
+    head.append(th);
+  }
+  table.append(el("thead")).firstChild.append(head);
+  const body = el("tbody");
+  for (const r of rows) {
+    for (const d of r.diffs) {
+      const tr = el("tr", d.changed ? "" : "same");
+      const cls = d.changed ? "changed" : "";
+      tr.append(el("td", "", base(r.path)), el("td", "", d.field), el("td", cls, d.old ?? ""), el("td", cls, d.new ?? ""));
+      body.append(tr);
+    }
+  }
+  table.append(body);
+  els.matchDiff.replaceChildren(table);
+  els.matchDiff.hidden = els.matchCoverRow.hidden = false;
+  els.matchApply.disabled = false;
+}
+
+els.matchApply.addEventListener("click", async () => {
+  if (matchBusy || !matchRows.length) return;
+  setMatchBusy(true);
+  clearError(els.matchError);
+  els.matchNote.hidden = true;
+  let ok = true;
+  let written = 0;
+  const changing = matchRows.filter((r) => r.diffs.some((d) => d.changed));
+  for (const r of changing) {
+    const edits = {};
+    for (const d of r.diffs) if (d.changed) edits[d.field] = d.new ?? "";
+    ok = (await call("write_tags", { paths: [r.path], edits }, els.matchError)) !== undefined;
+    if (!ok) break;
+    written++;
+  }
+  let note = "";
+  // write_tags runs per track (each has its own values), so a failure can leave earlier ones written.
+  if (!ok) note = `Tag write stopped: ${written} of ${changing.length} tracks were written. Reselect the album to see what changed.`;
+  if (ok && els.matchCover.checked) {
+    const paths = matchTracks.map((t) => t.path);
+    // Tags are written by now: any cover failure is a note, never a failed apply.
+    let image;
+    try {
+      image = await invoke("fetch_cover", { releaseMbid: matchMbid, destDir: coverDir(paths) });
+    } catch (err) {
+      note = `Tags written. Cover skipped: ${err}`;
+    }
+    if (image) {
+      try {
+        await invoke("set_cover", { paths, imagePath: image, wholeAlbum: false });
+      } catch (err) {
+        note = `Tags written. Cover saved to ${image} but not embedded: ${err}`;
+      }
+    }
+  }
+  // Files may have changed even when a step failed.
+  await refresh();
+  if (ok && !note) return els.matchDlg.close();
+  // Stale diff: hide it, and reload the tracks so picking a release again diffs against disk.
+  matchRows = [];
+  els.matchDiff.replaceChildren();
+  els.matchDiff.hidden = els.matchCoverRow.hidden = true;
+  matchTracks = (await call("list_tracks", { artist, album }, els.matchError)) ?? matchTracks;
+  if (note) {
+    els.matchNote.textContent = note;
+    els.matchNote.hidden = false;
+  }
+  setMatchBusy(false);
+});
+
+els.matchCancel.addEventListener("click", () => els.matchDlg.close());
+// Esc must not close the panel mid-request.
+els.matchDlg.addEventListener("cancel", (e) => {
+  if (matchBusy) e.preventDefault();
+});
+els.matchDlg.addEventListener("close", resetMatch);
+
+// Playlists. plName is the saved name (null for a new one); entries are {path, missing, track}.
+// Edits stay here until Save; the name saves on its own when you leave the field.
+let plName = null;
+let plEntries = [];
+let plSel = new Set();
+let plDirty = false;
+let plReq = 0;
+let plDrag = null;
+
+function plSync() {
+  els.plRemove.disabled = plSel.size === 0;
+  els.plSave.disabled = !plDirty;
+  els.plSave.textContent = plName == null ? "Create" : "Save";
+  els.plEntries.querySelectorAll("tr").forEach((tr, i) => tr.setAttribute("aria-selected", String(plSel.has(i))));
+}
+
+function plCount() {
+  const ms = plEntries.reduce((t, e) => t + (e.track?.duration_ms ?? 0), 0);
+  const missing = plEntries.filter((e) => e.missing).length;
+  const parts = [plural(plEntries.length, "song")];
+  if (ms) parts.push(`${Math.round(ms / 60000)} min`);
+  if (missing) parts.push(`${missing} missing`);
+  if (plDirty) parts.push("unsaved changes");
+  els.plStatus.textContent = parts.join(" · ");
+}
+
+function plRender() {
+  els.plHint.hidden = true;
+  els.plTable.hidden = false;
+  const art = plEntries.find((e) => e.track?.cover_path)?.track.cover_path;
+  els.plArt.replaceChildren(...cover(art).childNodes);
+  if (!plEntries.length) {
+    const tr = document.createElement("tr");
+    const td = el("td", "empty", "No songs yet. Use Add songs, or Add to playlist in the Library.");
+    td.colSpan = 4;
+    tr.append(td);
+    els.plEntries.replaceChildren(tr);
+  } else {
+    els.plEntries.replaceChildren(
+      ...plEntries.map((e, i) => {
+        const t = e.track;
+        const tr = document.createElement("tr");
+        tr.tabIndex = 0;
+        tr.draggable = true;
+        tr.dataset.i = String(i);
+        tr.classList.toggle("is-missing", Boolean(e.missing));
+        const title = el("td", "pl-song");
+        const text = el("span", "grow");
+        text.append(
+          el("span", "name", t?.title || e.path.split(/[\\/]/).pop()),
+          el("span", e.missing ? "missing" : "meta", e.missing ? "Missing file" : t?.artist ?? ""),
+        );
+        title.append(cover(t?.cover_path), text);
+        tr.append(el("td", "n meta", String(i + 1)), title, el("td", "meta", t?.album ?? ""), el("td", "n meta", fmtTime(t?.duration_ms)));
+        return tr;
+      }),
+    );
+  }
+  plSync();
+  plCount();
+}
+
+function plMark(name) {
+  for (const b of els.plList.querySelectorAll("button[data-name]")) b.setAttribute("aria-pressed", String(b.dataset.name === name));
+}
+
+async function plOpen(name, list) {
+  const paths = list.map((e) => e.path);
+  const tracks = paths.length ? await call("lookup_tracks", { paths }, els.plError) : [];
+  if (!tracks) return;
+  plName = name;
+  plEntries = list.map((e, i) => ({ ...e, track: tracks[i] }));
+  plSel = new Set();
+  plDirty = false;
+  els.plName.disabled = false;
+  els.plName.value = name ?? "";
+  plMark(name);
+  plRender();
+}
+
+let plListReq = 0;
+async function plLoadList() {
+  const id = ++plListReq;
+  const list = await call("list_playlists", undefined, els.plError);
+  if (!list || id !== plListReq) return;
+  if (!list.length) return els.plList.replaceChildren(el("p", "meta", "No playlists yet"));
+  els.plList.replaceChildren(
+    ...list.map((name) => {
+      const btn = el("button", "tree-pick", name);
+      btn.type = "button";
+      btn.dataset.name = name;
+      btn.setAttribute("aria-pressed", String(name === plName));
+      btn.addEventListener("click", () => plSelect(name));
+      const leaf = el("div", "tree-leaf");
+      leaf.append(btn);
+      return leaf;
+    }),
+  );
+}
+
+async function plLeave() {
+  if (!plDirty) return true;
+  return window.__TAURI__.dialog.ask("Discard unsaved playlist changes?", { kind: "warning" });
+}
+
+async function plSelect(name) {
+  location.hash = "#playlists";
+  if (name === plName && !plDirty) return;
+  if (!(await plLeave())) return plMark(plName);
+  const id = ++plReq;
+  clearError(els.plError);
+  const entries = await call("read_playlist", { name }, els.plError);
+  if (!entries || id !== plReq) return;
+  await plOpen(name, entries);
+}
+
+els.plNew.addEventListener("click", async (e) => {
+  // The + sits in the section's <summary>; don't let it fold the section.
+  e.preventDefault();
+  if (!(await plLeave())) return;
+  plReq++;
+  clearError(els.plError);
+  location.hash = "#playlists";
+  await plOpen(null, []);
+  plDirty = true;
+  plSync();
+  plCount();
+  els.plName.focus();
+});
+
+function plAddPaths(paths) {
+  const have = new Set(plEntries.map((x) => x.path));
+  const add = paths.filter((p) => !have.has(p) && have.add(p));
+  if (!add.length) return (els.plStatus.textContent = "Already in the playlist");
+  call("lookup_tracks", { paths: add }, els.plError).then((tracks) => {
+    if (!tracks) return;
+    plEntries.push(...add.map((path, i) => ({ path, missing: false, track: tracks[i] })));
+    plDirty = true;
+    plRender();
+  });
+}
+
+let plFindTimer;
+let plFindSeq = 0;
+els.plQ.addEventListener("input", () => {
+  clearTimeout(plFindTimer);
+  plFindTimer = setTimeout(async () => {
+    const id = ++plFindSeq;
+    const q = els.plQ.value.trim();
+    if (!q) return els.plResults.replaceChildren();
+    const list = await call("search", { query: q }, els.plError);
+    if (!list || id !== plFindSeq) return;
+    if (!list.length) return empty(els.plResults, "No matches");
+    els.plResults.replaceChildren(
+      ...list.map((t) => {
+        const text = el("span", "grow");
+        text.append(el("span", "name", t.title || "Untitled"), el("span", "meta", [t.artist, t.album].filter(Boolean).join(" · ")));
+        return row(false, () => plAddPaths([t.path]), cover(t.cover_path), text, el("span", "meta", "Add"));
+      }),
+    );
+  }, 250);
+});
+
+// Click picks a row; Shift and Cmd/Ctrl extend. Drag rows to reorder, Delete removes.
+let plAnchor = 0;
+els.plEntries.addEventListener("click", (e) => {
+  const tr = e.target.closest("tr[data-i]");
+  if (!tr) return;
+  const i = Number(tr.dataset.i);
+  if (e.shiftKey) {
+    plSel = new Set();
+    for (let k = Math.min(plAnchor, i); k <= Math.max(plAnchor, i); k++) plSel.add(k);
+  } else if (e.metaKey || e.ctrlKey) {
+    if (!plSel.delete(i)) plSel.add(i);
+    plAnchor = i;
+  } else {
+    plSel = new Set([i]);
+    plAnchor = i;
+  }
+  plSync();
+});
+
+function plMoveTo(from, to) {
+  if (from === to) return;
+  const [moved] = plEntries.splice(from, 1);
+  plEntries.splice(to, 0, moved);
+  plSel = new Set([to]);
+  plDirty = true;
+  plRender();
+  els.plEntries.querySelector(`tr[data-i="${to}"]`)?.focus();
+}
+
+els.plEntries.addEventListener("keydown", (e) => {
+  const tr = e.target.closest("tr[data-i]");
+  if (!tr) return;
+  const i = Number(tr.dataset.i);
+  if ((e.key === "ArrowUp" || e.key === "ArrowDown") && e.altKey) {
+    e.preventDefault();
+    const j = i + (e.key === "ArrowDown" ? 1 : -1);
+    if (j >= 0 && j < plEntries.length) plMoveTo(i, j);
+  } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+    e.preventDefault();
+    const j = Math.max(0, Math.min(plEntries.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)));
+    plSel = new Set([j]);
+    plAnchor = j;
+    plSync();
+    els.plEntries.querySelector(`tr[data-i="${j}"]`)?.focus();
+  } else if (e.key === "Delete" || e.key === "Backspace") {
+    e.preventDefault();
+    els.plRemove.click();
+  }
+});
+
+els.plEntries.addEventListener("dragstart", (e) => {
+  const tr = e.target.closest("tr[data-i]");
+  if (!tr) return;
+  plDrag = Number(tr.dataset.i);
+  e.dataTransfer.effectAllowed = "move";
+});
+els.plEntries.addEventListener("dragover", (e) => {
+  if (plDrag == null || !e.target.closest("tr[data-i]")) return;
+  e.preventDefault();
+  for (const r of els.plEntries.querySelectorAll(".drop-before")) r.classList.remove("drop-before");
+  e.target.closest("tr[data-i]").classList.add("drop-before");
+});
+els.plEntries.addEventListener("drop", (e) => {
+  const tr = e.target.closest("tr[data-i]");
+  if (plDrag == null || !tr) return;
+  e.preventDefault();
+  const to = Number(tr.dataset.i);
+  const from = plDrag;
+  plDrag = null;
+  // Drop lands before the row under the pointer.
+  plMoveTo(from, from < to ? to - 1 : to);
+});
+els.plEntries.addEventListener("dragend", () => {
+  plDrag = null;
+  for (const r of els.plEntries.querySelectorAll(".drop-before")) r.classList.remove("drop-before");
+});
+
+async function plMenu(e) {
+  const tr = e.target.closest("tr[data-i]");
+  if (!tr && !plSel.size) return;
+  e.preventDefault();
+  const i = tr ? Number(tr.dataset.i) : Math.min(...plSel);
+  if (!plSel.has(i)) {
+    plSel = new Set([i]);
+    plAnchor = i;
+    plSync();
+  }
+  const picks = [...plSel].sort((a, b) => a - b).map((k) => plEntries[k]);
+  const n = picks.length;
+  popMenu([
+    { text: "Play", enabled: Boolean(plEntries[i].track), action: () => play(plEntries[i].track) },
+    await playlistSubmenu(picks.map((x) => x.path), plName),
+    { item: "Separator" },
+    { text: n > 1 ? `Remove ${n} from playlist` : "Remove from playlist", action: () => els.plRemove.click() },
+  ]);
+}
+// The whole track area, so empty space under the rows works too.
+const plArea = els.plTable.closest(".pl-tracks");
+plArea.addEventListener("contextmenu", plMenu);
+plArea.addEventListener("dblclick", (e) => {
+  const tr = e.target.closest("tr[data-i]");
+  if (tr) play(plEntries[Number(tr.dataset.i)].track);
+  else plMenu(e);
+});
+
+els.plRemove.addEventListener("click", () => {
+  if (!plSel.size) return;
+  plEntries = plEntries.filter((_, i) => !plSel.has(i));
+  plSel = new Set();
+  plDirty = true;
+  plRender();
+});
+
+// The name field renames a saved playlist straight away; for a new one it is used on Create.
+async function plRename() {
+  const name = els.plName.value.trim();
+  clearError(els.plError);
+  if (plName == null || name === plName) return;
+  if (!name) {
+    els.plName.value = plName;
+    return showError("A playlist needs a name.", els.plError);
+  }
+  const ok = (await call("rename_playlist", { from: plName, to: name }, els.plError)) !== undefined;
+  if (!ok) return (els.plName.value = plName);
+  plName = name;
+  await plLoadList();
+  els.plStatus.textContent = `Renamed to ${name}`;
+}
+els.plName.addEventListener("change", plRename);
+els.plName.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    els.plName.blur();
+  } else if (e.key === "Escape") {
+    els.plName.value = plName ?? "";
+    els.plName.blur();
+  }
+});
+
+els.plSave.addEventListener("click", async () => {
+  clearError(els.plError);
+  const name = els.plName.value.trim();
+  if (!name) {
+    els.plName.focus();
+    return showError("Give the playlist a name.", els.plError);
+  }
+  // A new playlist must not silently overwrite a saved one.
+  if (plName == null && [...els.plList.querySelectorAll("button[data-name]")].some((b) => b.dataset.name === name)) {
+    return showError(`"${name}" already exists. Pick another name.`, els.plError);
+  }
+  els.plSave.disabled = true;
+  const ok = (await call("save_playlist", { name, paths: plEntries.map((x) => x.path) }, els.plError)) !== undefined;
+  if (!ok) return plSync();
+  plName = name;
+  plDirty = false;
+  await plLoadList();
+  plMark(name);
+  plSync();
+  plCount();
+});
+
+// Volume, remembered per machine; the slider and the player's own control stay in step.
+try {
+  const v = Number(localStorage.getItem("volume"));
+  if (localStorage.getItem("volume") != null && v >= 0 && v <= 1) els.player.volume = v;
+} catch {}
+function showVol() {
+  const off = els.player.muted || els.player.volume === 0;
+  els.volume.value = String(els.player.muted ? 0 : els.player.volume);
+  els.mute.setAttribute("aria-pressed", String(off));
+  els.mute.setAttribute("aria-label", off ? "Unmute" : "Mute");
+  els.mute.title = off ? "Unmute" : "Mute";
+  $("#vol-waves").toggleAttribute("hidden", off);
+  $("#vol-x").toggleAttribute("hidden", !off);
+}
+showVol();
+els.volume.addEventListener("input", () => {
+  els.player.volume = Number(els.volume.value);
+  els.player.muted = els.player.volume === 0;
+});
+els.mute.addEventListener("click", () => {
+  // Unmuting from 0 comes back at a usable level.
+  if (els.player.muted || els.player.volume === 0) {
+    if (els.player.volume === 0) els.player.volume = 0.5;
+    els.player.muted = false;
+  } else els.player.muted = true;
+});
+els.player.addEventListener("volumechange", () => {
+  showVol();
+  try {
+    localStorage.setItem("volume", String(els.player.volume));
+  } catch {}
+});
+
+// The WebView's own menu (Reload, Inspect Element) is for debugging, not users. Text boxes keep
+// it so cut, copy and paste work; everything else gets ours or nothing.
+document.addEventListener("contextmenu", (e) => {
+  if (e.defaultPrevented || e.target.closest("textarea, input:not([type=checkbox], [type=range])")) return;
+  e.preventDefault();
+});
+
+// Sidebar sections remember whether they are folded; storage can be blocked, so default open.
+for (const d of [els.plSide, els.libSide]) {
+  try {
+    if (localStorage.getItem(`fold:${d.id}`) === "1") d.open = false;
+  } catch {}
+  d.addEventListener("toggle", () => {
+    try {
+      localStorage.setItem(`fold:${d.id}`, d.open ? "0" : "1");
+    } catch {}
+  });
+}
+
+// Drag the bars between Artists, Albums and Tracks to resize; widths are remembered.
+// Arrow keys on a focused bar move it too.
+const colW = [null, null];
+try {
+  const saved = JSON.parse(localStorage.getItem("cols") ?? "null");
+  if (Array.isArray(saved)) saved.slice(0, 2).forEach((w, i) => (colW[i] = Number(w) || null));
+} catch {}
+// A constructed stylesheet, not style="" on the element, keeps the strict CSP rule intact.
+const colSheet = new CSSStyleSheet();
+document.adoptedStyleSheets = [...document.adoptedStyleSheets, colSheet];
+function applyCols() {
+  const vars = colW.map((w, i) => (w ? `--col${i}: min(${w}px, 35%);` : "")).join(" ");
+  colSheet.replaceSync(`#panes { ${vars} }`);
+  try {
+    localStorage.setItem("cols", JSON.stringify(colW));
+  } catch {}
+}
+applyCols();
+for (const bar of els.panes.querySelectorAll(".split")) {
+  const i = Number(bar.dataset.col);
+  const pane = bar.previousElementSibling;
+  const set = (w) => {
+    colW[i] = Math.round(Math.max(120, Math.min(w, 600)));
+    applyCols();
+  };
+  bar.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    bar.setPointerCapture(e.pointerId);
+    const x0 = e.clientX;
+    const w0 = pane.getBoundingClientRect().width;
+    const move = (ev) => set(w0 + ev.clientX - x0);
+    bar.addEventListener("pointermove", move);
+    bar.addEventListener("pointerup", () => bar.removeEventListener("pointermove", move), { once: true });
+  });
+  bar.addEventListener("dblclick", () => {
+    colW[i] = null;
+    applyCols();
+  });
+  bar.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    set(pane.getBoundingClientRect().width + (e.key === "ArrowRight" ? 20 : -20));
+  });
+}
+
+// Tag panel position, remembered per machine; storage can be blocked, so default to right.
+function setDock(side) {
+  document.body.dataset.dock = side;
+  for (const b of document.querySelectorAll("[data-dock]")) {
+    if (b.tagName === "BUTTON") b.setAttribute("aria-pressed", String(b.dataset.dock === side));
+  }
+  try {
+    localStorage.setItem("dock", side);
+  } catch {}
+}
+for (const b of document.querySelectorAll("button[data-dock]")) b.addEventListener("click", () => setDock(b.dataset.dock));
+try {
+  const saved = localStorage.getItem("dock");
+  if (["left", "top", "right"].includes(saved)) setDock(saved);
+} catch {}
+
+// Hash routing: #playlists and #sync show their views, anything else the library.
+function route() {
+  const view = { "#playlists": "#playlists", "#sync": "#sync", "#device": "#sync" }[location.hash] || "#library";
+  els.libraryView.hidden = view !== "#library";
+  document.body.dataset.view = view.slice(1);
+  els.sideTrees.hidden = view === "#sync";
+  els.plView.hidden = view !== "#playlists";
+  els.devView.hidden = view !== "#sync";
+  els.plSide.querySelector("summary").classList.toggle("here", view === "#playlists");
+  for (const a of document.querySelectorAll(".sidebar a")) {
+    if (a.hash === view) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+  if (view === "#playlists") {
+    plLoadList();
+  }
+}
+
+// Device sync. The plan id lives only here; any card change or new preview drops it.
+let card = "";
+let plan = "";
+let devBusy = false;
+let devDeletes = [];
+let shownPlan = "";
+
+function devSync() {
+  els.devPick.disabled = els.devChange.disabled = devBusy;
+  els.devPreview.disabled = devBusy || !card;
+  els.devApply.disabled = devBusy || !plan;
+  els.devImport.hidden = !devDeletes.length;
+  els.devImport.disabled = devBusy;
+  els.devImport.textContent = `Import ${plural(devDeletes.length, "song")} to library`;
+}
+
+function devClear() {
+  plan = "";
+  devDeletes = [];
+  els.devResult.hidden = true;
+  els.devLists.replaceChildren();
+  clearError(els.devError);
+  devSync();
+}
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// One number per box. `kind` sets the colour: add, change, remove or none.
+function devTile(n, label, kind) {
+  const box = el("div", `tile ${n ? kind : "none"}`);
+  box.append(el("span", "num", String(n)), el("span", "", label));
+  return box;
+}
+
+// Folded list, shown only when it has files. Name first, folder after it.
+function devList(title, hint, files) {
+  if (!files.length) return "";
+  const box = document.createElement("details");
+  box.className = "dev-list";
+  const sum = document.createElement("summary");
+  sum.append(el("span", "", title), el("span", "meta", ` ${files.length}`));
+  box.append(sum);
+  if (hint) box.append(el("p", "meta", hint));
+  const ul = el("ul", "files");
+  for (const f of [...files].sort()) {
+    const parts = f.split(/[\\/]/);
+    const li = el("li", "", parts.pop());
+    if (parts.length) li.append(el("span", "meta", `  ${parts.join("/")}`));
+    ul.append(li);
+  }
+  box.append(ul);
+  return box;
+}
+
+function devSummary(p) {
+  const songs = p.copy_count + p.update_count + p.delete_count;
+  const lists = p.playlist_copy.length + p.playlist_update.length;
+  if (!songs && !lists) return "The card is up to date. Nothing to sync.";
+  const parts = [];
+  if (p.copy_count) parts.push(`add ${plural(p.copy_count, "new song")}`);
+  if (p.update_count) parts.push(`replace ${plural(p.update_count, "changed song")}`);
+  if (p.delete_count) parts.push(`remove ${plural(p.delete_count, "song")} that ${p.delete_count === 1 ? "is" : "are"} no longer in your library`);
+  if (lists) parts.push(`update ${plural(lists, "playlist")}`);
+  const text = parts.join(", ").replace(/, ([^,]*)$/, " and $1");
+  return `Apply will ${text}.`;
+}
+
+async function devRun(fn) {
+  if (devBusy) return;
+  devBusy = true;
+  devSync();
+  try {
+    await fn();
+  } finally {
+    devBusy = false;
+    devSync();
+  }
+}
+
+function pickCard() {
+  return devRun(async () => {
+    try {
+      card = await invoke("pick_card");
+    } catch (err) {
+      // A cancelled picker also lands here and leaves the card as it was.
+      showError(`pick_card: ${err}`, els.devError);
+      return;
+    }
+    els.devCard.textContent = card;
+    els.devName.textContent = baseName(card);
+    els.devEmpty.hidden = true;
+    els.devChosen.hidden = els.devActions.hidden = false;
+    els.devStatus.textContent = "";
+    devClear();
+  });
+}
+els.devPick.addEventListener("click", pickCard);
+els.devChange.addEventListener("click", pickCard);
+
+els.devPreview.addEventListener("click", () =>
+  devRun(async () => {
+    devClear();
+    els.devStatus.textContent = "Reading card...";
+    try {
+      const p = await invoke("sync_preview", { destRoot: card });
+      plan = p.plan_id;
+      devDeletes = [...p.delete].sort();
+      els.devCounts.textContent = devSummary(p);
+      els.devTiles.replaceChildren(
+        devTile(p.copy_count, "New songs", "add"),
+        devTile(p.update_count, "Changed songs", "change"),
+        devTile(p.delete_count, "To remove", "remove"),
+        devTile(p.unchanged_count, "Already on card", "none"),
+        devTile(p.playlist_copy.length + p.playlist_update.length, "Playlists to update", "change"),
+      );
+      els.devLists.replaceChildren(
+        devList("New songs", "Not on the card yet. They will be copied.", p.copy),
+        devList("Changed songs", "Edited since the last sync. The card copy will be replaced.", p.update),
+        devList("To remove", "On the card but no longer in your library. You will be asked before anything is deleted.", p.delete),
+        devList("New playlists", "", p.playlist_copy),
+        devList("Changed playlists", "", p.playlist_update),
+        devList("Songs missing from playlists", "These playlist entries point to files that are not in your library. They stay in the playlist as they are.", p.missing_playlist_entries),
+      );
+      els.devResult.hidden = false;
+      els.devStatus.textContent = "";
+    } catch (err) {
+      plan = "";
+      els.devStatus.textContent = "";
+      showError(`sync_preview: ${err}`, els.devError);
+    }
+  }),
+);
+
+listen("sync-progress", (e) => {
+  const [done, total, file] = e.payload;
+  const pct = total ? Math.floor((done / total) * 100) : 100;
+  els.devBar.max = Math.max(total, 1);
+  els.devBar.value = done;
+  els.devPct.textContent = `${pct}%`;
+  els.devFile.textContent = file ? `${done + 1} of ${total}: ${file.split("/").pop()}` : "";
+}).catch((err) => showError(`sync-progress: ${err}`, els.devError));
+
+function devApply(confirmDelete) {
+  return devRun(async () => {
+    const planId = plan;
+    plan = ""; // The backend spends the plan on any attempt, so never reuse it.
+    devSync();
+    els.devStatus.textContent = "Syncing. Keep the card plugged in.";
+    els.devBar.value = 0;
+    els.devPct.textContent = "0%";
+    els.devFile.textContent = "";
+    els.devProgress.hidden = false;
+    els.devResult.hidden = true;
+    try {
+      const r = await invoke("sync_apply", { planId, confirmDelete });
+      devClear();
+      const lists = r.playlists_copied + r.playlists_updated;
+      const did = [
+        r.copied && `added ${plural(r.copied, "song")}`,
+        r.updated && `replaced ${plural(r.updated, "song")}`,
+        r.deleted && `removed ${plural(r.deleted, "song")}`,
+        lists && `updated ${plural(lists, "playlist")}`,
+      ].filter(Boolean);
+      els.devStatus.textContent = did.length
+        ? `Sync done: ${did.join(", ").replace(/, ([^,]*)$/, " and $1")}.`
+        : "Sync done. Nothing needed to change.";
+    } catch (err) {
+      devClear();
+      els.devStatus.textContent = "";
+      showError(`sync_apply: ${err}`, els.devError);
+    } finally {
+      els.devProgress.hidden = true;
+    }
+  });
+}
+
+els.devApply.addEventListener("click", () => {
+  if (devBusy || !plan) return;
+  if (!devDeletes.length) return devApply(false);
+  els.devDel.replaceChildren(...devDeletes.map((f) => el("li", "", f)));
+  els.devDlg.querySelector("h2").textContent = `Remove ${plural(devDeletes.length, "song")} from the card?`;
+  shownPlan = plan;
+  els.devDlg.showModal();
+});
+els.devCancel.addEventListener("click", () => els.devDlg.close());
+
+// Songs only on the card go into the library instead of being removed, then the preview reruns.
+let imported = false;
+els.devImport.addEventListener("click", () =>
+  devRun(async () => {
+    imported = false;
+    const files = devDeletes;
+    devClear();
+    els.devStatus.textContent = "Importing. Keep the card plugged in.";
+    els.devBar.value = 0;
+    els.devPct.textContent = "0%";
+    els.devProgress.hidden = false;
+    try {
+      const n = await invoke("card_import", { card, files });
+      els.devStatus.textContent = `Imported ${plural(n, "song")}. Rescanning...`;
+      imported = true;
+    } catch (err) {
+      els.devStatus.textContent = "";
+      showError(`card_import: ${err}`, els.devError);
+    } finally {
+      els.devProgress.hidden = true;
+    }
+    if (imported) await scan();
+  }).then(() => imported && els.devPreview.click()),
+);
+els.devConfirm.addEventListener("click", () => {
+  els.devDlg.close();
+  // Only the plan whose paths the dialog listed may be confirmed.
+  if (!plan || plan !== shownPlan) return;
+  return devApply(true);
+});
+window.addEventListener("hashchange", route);
+route();
+
+(async () => {
+  root = (await call("get_root")) || "";
+  showRoot();
+  loadTree();
+  plLoadList();
+  if (!root) {
+    els.status.textContent = "Choose the folder that holds your music.";
+    return empty(els.artists, "No library yet");
+  }
+  els.status.textContent = root;
+  await loadArtists();
+  // Pick up files changed outside the app; unchanged files are skipped, so this is quick.
+  await scan();
+})();

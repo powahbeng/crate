@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="stylesheet" href="styles.css" />
+    <title>Crate</title>
+    <script type="module" src="main.js"></script>
+  </head>
+  <body data-dock="right" data-view="library">
+    <nav class="sidebar" aria-label="Sections">
+      <p class="brand">Crate</p>
+      <a href="#library" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16M9 4v16M14 5l5 15"/></svg>Library</a>
+      <a href="#sync"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.6-4.5L4 8"/><path d="M4 3v5h5"/><path d="M4 13a8 8 0 0 0 14.6 4.5L20 16"/><path d="M20 21v-5h-5"/></svg>Sync</a>
+      <div id="side-trees" class="side-trees">
+        <details id="pl-side" class="side" open>
+          <summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M4 12h10M4 18h6"/><circle cx="18" cy="17" r="2.5"/><path d="M20.5 17V6"/></svg><span class="grow">Playlists</span><button id="pl-new" type="button" class="side-add" aria-label="New playlist" title="New playlist">+</button></summary>
+          <div id="pl-list" class="tree"></div>
+        </details>
+        <details id="lib-side" class="side" open>
+          <summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="grow">Folders</span></summary>
+          <div id="tree" class="tree"></div>
+        </details>
+      </div>
+      <div class="source">
+        <p class="source-h"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>Music folder</p>
+        <p id="source-name" class="source-name">None chosen</p>
+        <div class="source-tools">
+          <button id="pick" type="button" aria-keyshortcuts="Meta+O">Choose folder</button>
+          <button id="rescan" type="button" hidden>Rescan</button>
+        </div>
+      </div>
+    </nav>
+    <main id="view">
+      <div id="library-view">
+        <header class="topbar">
+          <progress id="progress" aria-label="Scan progress" max="1" value="0" hidden></progress>
+          <label class="search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input id="query" type="search" placeholder="Search title, artist, album" aria-label="Search title, artist, album" /></label>
+          <button id="send-open" type="button" disabled>Add to playlist</button>
+        </header>
+        <p id="status" role="status"></p>
+        <p id="error" role="alert" hidden></p>
+        <div id="panes" class="panes">
+          <section id="artists-pane" aria-labelledby="artists-h">
+            <h2 id="artists-h">Artists</h2>
+            <ul id="artists"></ul>
+          </section>
+          <div class="split" role="separator" aria-orientation="vertical" aria-label="Resize artists" tabindex="0" data-col="0"></div>
+          <section aria-labelledby="albums-h">
+            <h2 id="albums-h">Albums</h2>
+            <ul id="albums"></ul>
+          </section>
+          <div class="split" role="separator" aria-orientation="vertical" aria-label="Resize albums" tabindex="0" data-col="1"></div>
+          <section id="tracks-pane" aria-labelledby="tracks-h">
+            <div class="head">
+              <h2 id="tracks-h">Tracks</h2>
+              <div class="tools">
+                <button id="grid-toggle" type="button" aria-pressed="false">Table</button>
+                <button id="rename-open" type="button" disabled>Rename files</button>
+                <button id="match-open" type="button" disabled>Match</button>
+              </div>
+            </div>
+            <ul id="tracks" role="listbox" aria-multiselectable="true" aria-labelledby="tracks-h"></ul>
+            <div id="grid" class="grid" hidden>
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Title</th><th scope="col">Artist</th><th scope="col">Album artist</th>
+                    <th scope="col">Album</th><th scope="col">Year</th><th scope="col">Track</th>
+                    <th scope="col">Disc</th><th scope="col">Genre</th>
+                  </tr>
+                </thead>
+                <tbody id="grid-rows"></tbody>
+              </table>
+            </div>
+            <div id="grid-actions" class="actions grid-actions" hidden>
+              <button id="grid-revert" type="button" disabled>Revert</button>
+              <button id="grid-save" type="button" disabled>Save</button>
+            </div>
+          </section>
+        </div>
+      </div>
+      <div id="playlists-view" hidden>
+        <header class="pl-head">
+          <span id="pl-art" class="cover big"></span>
+          <div class="pl-title">
+            <p class="meta">Playlist</p>
+            <input id="pl-name" class="pl-name" type="text" autocomplete="off" placeholder="Playlist name" aria-label="Playlist name" disabled />
+            <p id="pl-status" class="meta" role="status"></p>
+          </div>
+          <div class="tools">
+            <button id="pl-remove" type="button" disabled>Remove</button>
+            <button id="pl-save" type="button" disabled>Save</button>
+          </div>
+        </header>
+        <p id="pl-error" class="error" role="alert" hidden></p>
+        <div class="pl-body">
+          <section class="pl-tracks" aria-label="Tracks in playlist">
+            <p id="pl-hint" class="empty">Pick a playlist on the left, or make a new one.</p>
+            <table id="pl-table" hidden>
+              <thead>
+                <tr>
+                  <th scope="col" class="n">#</th><th scope="col">Title</th><th scope="col">Album</th>
+                  <th scope="col" class="n">Time</th>
+                </tr>
+              </thead>
+              <tbody id="pl-entries"></tbody>
+            </table>
+          </section>
+          <details class="pl-add">
+            <summary>Add songs</summary>
+            <label class="search find"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input id="pl-q" type="search" placeholder="Search title, artist, album" aria-label="Search library to add tracks" /></label>
+            <ul id="pl-results"></ul>
+          </details>
+        </div>
+      </div>
+      <div id="device-view" hidden>
+        <div id="dev-empty" class="dev-empty">
+          <span class="dev-big"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h8l4 4v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M10 3v4M13 3v4M16 4v3"/></svg></span>
+          <h1>Sync to a card</h1>
+          <p class="meta">Plug in your player's SD card, then choose it.</p>
+          <button id="dev-pick" type="button" class="primary"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h8l4 4v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M10 3v4M13 3v4M16 4v3"/></svg>Choose card</button>
+        </div>
+        <div id="dev-chosen" class="dev-card" hidden>
+          <span class="dev-big small"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h8l4 4v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M10 3v4M13 3v4M16 4v3"/></svg></span>
+          <div class="grow">
+            <h1 id="dev-name">Card</h1>
+            <p id="dev-card" class="meta"></p>
+          </div>
+          <button id="dev-change" type="button">Change</button>
+        </div>
+        <p id="dev-status" role="status"></p>
+        <div id="dev-progress" class="sync-progress" hidden>
+          <progress id="dev-bar" max="1" value="0" aria-label="Sync progress"></progress>
+          <span id="dev-pct" class="pct">0%</span>
+          <p id="dev-file" class="meta"></p>
+        </div>
+        <p id="dev-error" class="error" role="alert" hidden></p>
+        <div id="dev-actions" class="actions dev-actions" hidden>
+          <button id="dev-preview" type="button" disabled>Preview</button>
+          <button id="dev-apply" type="button" disabled>Apply</button>
+          <button id="dev-import" type="button" title="Copy songs that are only on the card into your library" hidden>Import to library</button>
+        </div>
+        <section id="dev-result" aria-labelledby="dev-result-h" hidden>
+          <h2 id="dev-result-h">What will happen</h2>
+          <p id="dev-counts" class="summary"></p>
+          <div id="dev-tiles" class="tiles"></div>
+          <details id="dev-details" class="dev-details">
+            <summary>Show file lists</summary>
+            <div id="dev-lists"></div>
+          </details>
+          <p class="meta">Nothing on the card has changed yet. Press Apply to sync.</p>
+        </section>
+      </div>
+    </main>
+    <aside id="tags" aria-labelledby="tags-h">
+      <div class="head">
+        <h2 id="tags-h">Tags</h2>
+        <div class="dock" role="group" aria-label="Panel position">
+          <button type="button" data-dock="left" aria-pressed="false">Left</button>
+          <button type="button" data-dock="top" aria-pressed="false">Top</button>
+          <button type="button" data-dock="right" aria-pressed="true">Right</button>
+        </div>
+        <div id="tag-bar" class="tag-bar" hidden>
+          <button id="add-field" type="button" class="quiet add" aria-haspopup="menu">Add field ▾</button>
+          <button id="edit-revert" type="button" class="quiet" disabled>Revert</button>
+          <button id="edit-save" type="submit" form="edit-form" class="primary" disabled>Save</button>
+        </div>
+        <p id="edit-error" class="error" role="alert" hidden></p>
+      </div>
+      <p id="tags-hint" class="empty">Select tracks to see their tags.</p>
+      <form id="edit-form" hidden>
+        <div class="art">
+          <div class="art-box" title="Drop an image here to use it as the cover">
+            <span id="tag-cover" class="cover big"></span>
+            <div class="art-tools">
+              <button id="cover-pick" type="button" class="icon-btn" title="Choose image" aria-label="Choose cover image"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 17 5-4.5 4 3.5 3-2.5 4 3.5"/></svg></button>
+              <button id="cover-remove" type="button" class="icon-btn" title="Remove cover" aria-label="Remove cover"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg></button>
+              <button id="cover-undo" type="button" class="icon-btn" title="Undo cover change" aria-label="Undo cover change" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7 4 11l4 4"/><path d="M4 11h10a5 5 0 0 1 0 10h-3"/></svg></button>
+            </div>
+          </div>
+          <div class="art-info">
+            <p id="edit-count" class="meta"></p>
+            <span id="cover-name" class="meta"></span>
+            <label class="check"><input id="cover-album" type="checkbox" /> Whole album</label>
+          </div>
+        </div>
+        <dl id="file-info" class="info" hidden></dl>
+        <div class="fields">
+          <label>Title <input type="text" name="title" autocomplete="off" /></label>
+          <label>Artist <input type="text" name="artist" autocomplete="off" /></label>
+          <label>Album artist <input type="text" name="album_artist" autocomplete="off" /></label>
+          <label>Album <input type="text" name="album" autocomplete="off" /></label>
+          <label>Year <input type="text" name="year" inputmode="numeric" autocomplete="off" /></label>
+          <label>Genre <input type="text" name="genre" autocomplete="off" /></label>
+          <label>Track no <input type="text" name="track_no" inputmode="numeric" autocomplete="off" /></label>
+          <label>Disc no <input type="text" name="disc_no" inputmode="numeric" autocomplete="off" /></label>
+        </div>
+        <div id="extra-fields" class="fields"></div>
+      </form>
+    </aside>
+    <footer class="playbar" aria-label="Player">
+      <p id="now" class="now">Double-click a track to play it.</p>
+      <audio id="player" preload="metadata"></audio>
+      <button id="play-btn" type="button" class="icon-btn play" aria-label="Play" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path id="play-shape" d="M8 5v14l11-7z"/></svg></button>
+      <span id="pos" class="time">0:00</span>
+      <input id="seek" class="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Position" disabled />
+      <span id="dur" class="time">0:00</span>
+      <div class="vol">
+        <button id="mute" type="button" class="icon-btn" aria-label="Mute" aria-pressed="false" title="Mute"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/><path id="vol-waves" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/><path id="vol-x" d="m16 9 6 6m0-6-6 6" hidden/></svg></button>
+        <input id="volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume" />
+      </div>
+    </footer>
+    <dialog id="send-dlg" aria-labelledby="send-h">
+      <form id="send-form">
+        <h2 id="send-h">Add to playlist</h2>
+        <p id="send-count" class="meta"></p>
+        <label>Playlist <select id="send-to"></select></label>
+        <label id="send-new-row">New playlist name <input id="send-new" type="text" autocomplete="off" /></label>
+        <p id="send-error" class="error" role="alert" hidden></p>
+        <div class="actions">
+          <button type="button" data-close>Cancel</button>
+          <button id="send-ok" type="submit">Add</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="rename-dlg" aria-labelledby="rename-h">
+      <form id="rename-form">
+        <h2 id="rename-h">Rename files</h2>
+        <label class="pattern">Pattern <input id="rename-pattern" type="text" autocomplete="off" /></label>
+        <div class="preview">
+          <table>
+            <thead>
+              <tr><th scope="col">From</th><th scope="col">To</th></tr>
+            </thead>
+            <tbody id="rename-rows"></tbody>
+          </table>
+        </div>
+        <p id="rename-error" class="error" role="alert" hidden></p>
+        <div class="actions">
+          <button type="button" data-close>Cancel</button>
+          <button id="rename-apply" type="submit" disabled>Apply</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="match-dlg" aria-label="Match album">
+      <div id="match-body">
+        <h2>Match album</h2>
+        <p id="match-status" class="meta" role="status"></p>
+        <ul id="match-list" class="cands"></ul>
+        <div id="match-diff" class="preview" hidden></div>
+        <label id="match-cover-row" class="check" hidden>
+          <input id="match-cover" type="checkbox" checked />
+          Fetch cover from Cover Art Archive
+        </label>
+        <p id="match-note" class="meta" role="status" hidden></p>
+        <p id="match-error" class="error" role="alert" hidden></p>
+        <div class="actions">
+          <button id="match-cancel" type="button">Cancel</button>
+          <button id="match-apply" type="button" disabled>Apply</button>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="dev-dlg" aria-labelledby="dev-dlg-h">
+      <form id="dev-form" method="dialog">
+        <h2 id="dev-dlg-h">Remove songs from the card?</h2>
+        <p>These songs are no longer in your library. They will be deleted from the card. Your library is not touched.</p>
+        <ul id="dev-del" class="cands"></ul>
+        <div class="actions">
+          <button id="dev-cancel" type="button">Cancel</button>
+          <button id="dev-confirm" type="button" class="danger">Remove and sync</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>
