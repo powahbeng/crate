@@ -261,6 +261,49 @@ pub struct SearchResults {
     tracks: Vec<Track>,
 }
 
+// Every named album in the library, with its artist, for browsing by album.
+fn all_albums(conn: &Connection) -> Result<Vec<AlbumHit>, String> {
+    let sql = format!(
+        "SELECT {ARTIST} AS name, {ALBUM} AS album, MIN(year), COUNT(*), \
+                MIN(CASE WHEN cover_path IS NOT NULL THEN cover_path END) \
+         FROM tracks WHERE album IS NOT NULL AND album != '' \
+         GROUP BY name, album ORDER BY album COLLATE NOCASE, name COLLATE NOCASE"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(AlbumHit {
+                artist: r.get(0)?,
+                album: r.get(1)?,
+                year: r.get(2)?,
+                track_count: r.get(3)?,
+                cover_path: r.get(4)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+// Every track, by title, for browsing by track.
+fn all_tracks(conn: &Connection) -> Result<Vec<Track>, String> {
+    let sql = format!(
+        "SELECT {TRACK_COLS} FROM tracks ORDER BY title COLLATE NOCASE, {ARTIST} COLLATE NOCASE"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], track_row).map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_all_albums(app: tauri::AppHandle) -> Result<Vec<AlbumHit>, String> {
+    all_albums(&crate::open_db(&crate::db_path(&app)?)?)
+}
+
+#[tauri::command]
+pub fn list_all_tracks(app: tauri::AppHandle) -> Result<Vec<Track>, String> {
+    all_tracks(&crate::open_db(&crate::db_path(&app)?)?)
+}
+
 // Artists and albums whose name matches every word (the same prefix match as track search),
 // plus the matching tracks. Grouped from the FTS hits, so it stays one index lookup.
 fn find_all(conn: &Connection, query: &str) -> Result<SearchResults, String> {
@@ -287,25 +330,8 @@ fn find_all(conn: &Connection, query: &str) -> Result<SearchResults, String> {
         .into_iter()
         .filter(|a| hit(&a.name))
         .collect();
-    let sql = format!(
-        "SELECT {ARTIST} AS name, {ALBUM} AS album, MIN(year), COUNT(*), \
-                MIN(CASE WHEN cover_path IS NOT NULL THEN cover_path END) \
-         FROM tracks WHERE album IS NOT NULL AND album != '' \
-         GROUP BY name, album ORDER BY album COLLATE NOCASE"
-    );
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    let albums = stmt
-        .query_map([], |r| {
-            Ok(AlbumHit {
-                artist: r.get(0)?,
-                album: r.get(1)?,
-                year: r.get(2)?,
-                track_count: r.get(3)?,
-                cover_path: r.get(4)?,
-            })
-        })
-        .map_err(|e| e.to_string())?
-        .filter_map(Result::ok)
+    let albums = all_albums(conn)?
+        .into_iter()
         .filter(|a| hit(&a.album))
         .collect();
     Ok(SearchResults {
@@ -417,6 +443,29 @@ mod tests {
             got[2].as_ref().and_then(|t| t.title.as_deref()),
             Some("One")
         );
+        drop(conn);
+        std::fs::remove_file(&path).expect("cleanup");
+    }
+
+    #[test]
+    fn all_albums_and_tracks_list_the_whole_library() {
+        let (conn, path) = db("all_lists");
+        add(&conn, "/a/2.mp3", "beta", "Zed", "", "Same Name");
+        add(&conn, "/a/1.mp3", "Alpha", "Abe", "", "Same Name");
+        add(&conn, "/a/3.mp3", "Gamma", "Abe", "", "");
+        let albums = all_albums(&conn).expect("albums");
+        let names: Vec<_> = albums.iter().map(|a| a.artist.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Abe", "Zed"],
+            "same title, two artists, no untitled album"
+        );
+        let titles: Vec<_> = all_tracks(&conn)
+            .expect("tracks")
+            .into_iter()
+            .filter_map(|t| t.title)
+            .collect();
+        assert_eq!(titles, ["Alpha", "beta", "Gamma"]);
         drop(conn);
         std::fs::remove_file(&path).expect("cleanup");
     }

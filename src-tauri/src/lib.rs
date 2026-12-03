@@ -190,6 +190,8 @@ pub fn run() {
             browse::list_tracks,
             browse::search,
             browse::search_all,
+            browse::list_all_albums,
+            browse::list_all_tracks,
             tagedit::write_tags,
             tagedit::read_tags,
             tagedit::file_info,

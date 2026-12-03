@@ -406,6 +406,13 @@ body:not([data-view="library"]) { grid-template-areas: "nav main" "bar bar"; gri
 #tags .head .error { flex-basis: 100%; margin: 6px 0 0 12px; font-size: 12px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .dock { display: flex; }
+.browse { flex: none; }
+.browse button { padding: 5px 12px; font-size: 13px; }
+/* Browse by album: no artist column. By track: the tracks pane takes the whole width. */
+.panes[data-browse="albums"] { grid-template-columns: var(--col1, minmax(220px, 1fr)) 12px minmax(0, 1.6fr); }
+.panes[data-browse="albums"] > #artists-pane, .panes[data-browse="albums"] > .split[data-col="0"] { display: none; }
+.panes[data-browse="tracks"] { grid-template-columns: minmax(0, 1fr); }
+.panes[data-browse="tracks"] > :is(section:not(#tracks-pane), .split) { display: none; }
 .dock button { padding: 1px 8px; font-size: 11px; border-color: var(--line); color: var(--muted); border-radius: 0; }
 .dock button:first-child { border-radius: 6px 0 0 6px; }
 .dock button:last-child { border-radius: 0 6px 6px 0; }
