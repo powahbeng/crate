@@ -29,12 +29,13 @@ brew install --cask powahbeng/tap/crate
 
 Or download the `.dmg` from [Releases](https://github.com/powahbeng/crate/releases).
 
-Crate is not signed by Apple yet, so macOS blocks it the first time:
+Crate is not signed by Apple yet, so macOS says it is damaged and offers to move it to the Trash. To open it, run this once:
 
-1. Open Crate. macOS says it cannot check the app. Click **Done**.
-2. Open **System Settings**, then **Privacy & Security**.
-3. Scroll down and click **Open Anyway** next to Crate.
-4. Confirm. After this, Crate opens normally.
+```sh
+xattr -dr com.apple.quarantine /Applications/Crate.app
+```
+
+Or [build it yourself](#build). An app you build on your own Mac opens without this step.
 
 ## Features
 
