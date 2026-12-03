@@ -36,6 +36,11 @@
         <header class="topbar">
           <progress id="progress" aria-label="Scan progress" max="1" value="0" hidden></progress>
           <label class="search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input id="query" type="search" placeholder="Search title, artist, album" aria-label="Search title, artist, album" /></label>
+          <div class="dock browse" role="group" aria-label="Browse by">
+            <button type="button" data-browse="artists" aria-pressed="true" title="Browse by artist (⌘1)" aria-keyshortcuts="Meta+1">Artists</button>
+            <button type="button" data-browse="albums" aria-pressed="false" title="Browse by album (⌘2)" aria-keyshortcuts="Meta+2">Albums</button>
+            <button type="button" data-browse="tracks" aria-pressed="false" title="Browse by track (⌘3)" aria-keyshortcuts="Meta+3">Tracks</button>
+          </div>
           <button id="send-open" type="button" disabled>Add to playlist</button>
         </header>
         <p id="status" role="status"></p>
