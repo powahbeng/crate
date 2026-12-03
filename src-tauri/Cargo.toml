@@ -1,6 +1,6 @@
 [package]
 name = "crateapp"
-version = "0.1.0"
+version = "0.1.1"
 description = "Music library manager for digital audio players"
 authors = ["powahbeng"]
 license = "GPL-3.0-or-later"

@@ -18,6 +18,24 @@
   <img src="docs/screenshot.webp" alt="Crate library view: artists, albums and tracks with the tags panel open">
 </p>
 
+## Install
+
+Crate runs on Apple Silicon Macs.
+
+```sh
+brew trust --cask powahbeng/tap/crate
+brew install --cask powahbeng/tap/crate
+```
+
+Or download the `.dmg` from [Releases](https://github.com/powahbeng/crate/releases).
+
+Crate is not signed by Apple yet, so macOS blocks it the first time:
+
+1. Open Crate. macOS says it cannot check the app. Click **Done**.
+2. Open **System Settings**, then **Privacy & Security**.
+3. Scroll down and click **Open Anyway** next to Crate.
+4. Confirm. After this, Crate opens normally.
+
 ## Features
 
 - **Library**: browse by artist, album and track, or by folder. Fast search across titles, artists and albums.
