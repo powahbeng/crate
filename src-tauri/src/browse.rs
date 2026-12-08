@@ -5,6 +5,19 @@ use serde::Serialize;
 // Same artist key everywhere, so list_artists/list_albums/list_tracks agree.
 const ARTIST: &str = "COALESCE(NULLIF(album_artist, ''), artist, 'Unknown Artist')";
 const ALBUM: &str = "COALESCE(album, '')";
+// Each track's artists: its album artist as stored, plus "A; B" tags split into A and B.
+const CREDITS: &str = "WITH RECURSIVE \
+    src(id, rest) AS ( \
+      SELECT id, artist || ';' FROM tracks WHERE artist LIKE '%;%' \
+      UNION SELECT id, COALESCE(NULLIF(album_artist, ''), artist) || ';' FROM tracks \
+        WHERE COALESCE(NULLIF(album_artist, ''), artist) LIKE '%;%'), \
+    split(id, name, rest) AS ( \
+      SELECT id, '', rest FROM src \
+      UNION ALL SELECT id, trim(substr(rest, 1, instr(rest, ';') - 1)), substr(rest, instr(rest, ';') + 1) \
+        FROM split WHERE rest != ''), \
+    credits(id, name) AS ( \
+      SELECT id, COALESCE(NULLIF(album_artist, ''), artist, 'Unknown Artist') FROM tracks \
+      UNION SELECT id, name FROM split WHERE name != '') ";
 
 #[derive(Serialize, Debug)]
 pub struct Artist {
@@ -67,8 +80,9 @@ const TRACK_COLS: &str = "tracks.id, tracks.path, tracks.title, tracks.artist, t
 
 fn artists(conn: &Connection) -> Result<Vec<Artist>, String> {
     let sql = format!(
-        "SELECT {ARTIST} AS name, COUNT(DISTINCT {ALBUM}), COUNT(*) \
-         FROM tracks GROUP BY name ORDER BY name COLLATE NOCASE"
+        "{CREDITS} SELECT c.name, COUNT(DISTINCT {ALBUM}), COUNT(*) \
+         FROM credits c JOIN tracks ON tracks.id = c.id \
+         WHERE c.name NOT LIKE '%;%' GROUP BY c.name ORDER BY c.name COLLATE NOCASE"
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
@@ -85,13 +99,13 @@ fn artists(conn: &Connection) -> Result<Vec<Artist>, String> {
 
 fn albums(conn: &Connection, artist: &str) -> Result<Vec<Album>, String> {
     let sql = format!(
-        "SELECT {ALBUM} AS album, MIN(year), COUNT(*), MAX(has_cover), \
+        "{CREDITS} SELECT {ALBUM} AS album, MIN(year), COUNT(*), MAX(has_cover), \
                 (SELECT t2.cover_path FROM tracks t2 \
                  WHERE t2.cover_path IS NOT NULL \
-                   AND COALESCE(NULLIF(t2.album_artist, ''), t2.artist, 'Unknown Artist') = ?1 \
+                   AND t2.id IN (SELECT id FROM credits WHERE name = ?1) \
                    AND COALESCE(t2.album, '') = COALESCE(tracks.album, '') \
                  ORDER BY t2.track_no, t2.disc_no, t2.path LIMIT 1) \
-         FROM tracks WHERE {ARTIST} = ?1 \
+         FROM tracks WHERE id IN (SELECT id FROM credits WHERE name = ?1) \
          GROUP BY album ORDER BY MIN(year), album COLLATE NOCASE"
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
@@ -111,7 +125,8 @@ fn albums(conn: &Connection, artist: &str) -> Result<Vec<Album>, String> {
 
 fn tracks(conn: &Connection, artist: &str, album: &str) -> Result<Vec<Track>, String> {
     let sql = format!(
-        "SELECT {TRACK_COLS} FROM tracks WHERE {ARTIST} = ?1 AND {ALBUM} = ?2 \
+        "{CREDITS} SELECT {TRACK_COLS} FROM tracks \
+         WHERE id IN (SELECT id FROM credits WHERE name = ?1) AND {ALBUM} = ?2 \
          ORDER BY disc_no, track_no, title COLLATE NOCASE"
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
@@ -402,6 +417,50 @@ mod tests {
         assert_eq!(al[0].album, "EP");
         assert_eq!(al[0].cover_path.as_deref(), Some("/b.mp3.jpg"));
         assert_eq!(tracks(&conn, "Solo", "EP").expect("tracks").len(), 1);
+        drop(conn);
+        std::fs::remove_file(&path).expect("cleanup");
+    }
+
+    #[test]
+    fn artists_split_on_semicolons() {
+        let (conn, path) = db("credits");
+        let many = "Mario Winans; Enya; Sean \"Diddy\" Combs";
+        add(
+            &conn,
+            "/c.flac",
+            "I Don't Wanna Know",
+            many,
+            "VARIOUS ARTISTS",
+            "Box Set",
+        );
+        add(&conn, "/d.flac", "Duet", "A; B", "", "Pair");
+        let names: Vec<_> = artists(&conn)
+            .expect("artists")
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "A",
+                "B",
+                "Enya",
+                "Mario Winans",
+                "Sean \"Diddy\" Combs",
+                "VARIOUS ARTISTS"
+            ]
+        );
+        assert_eq!(albums(&conn, "Enya").expect("albums")[0].album, "Box Set");
+        assert_eq!(tracks(&conn, "Enya", "Box Set").expect("tracks").len(), 1);
+        assert_eq!(
+            tracks(&conn, "VARIOUS ARTISTS", "Box Set")
+                .expect("tracks")
+                .len(),
+            1
+        );
+        assert_eq!(tracks(&conn, "B", "Pair").expect("tracks").len(), 1);
+        // The Albums view opens an album by its full album artist.
+        assert_eq!(tracks(&conn, "A; B", "Pair").expect("tracks").len(), 1);
         drop(conn);
         std::fs::remove_file(&path).expect("cleanup");
     }
