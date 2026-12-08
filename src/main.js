@@ -197,6 +197,9 @@ function cover(path) {
 const picked = { artists: new Set(), albums: new Set() };
 let scope = "tracks";
 
+// Album rows can repeat a title across artists, so picks are keyed by both.
+const albumKey = (ar, al) => JSON.stringify([ar, al]);
+
 function pickRow(kind, name, onOpen, ...kids) {
   const li = row(picked[kind].has(name), (e) => {
     scope = kind;
@@ -248,7 +251,7 @@ function renderAlbums(list) {
       const sub = [a.year, `${a.track_count} tracks`].filter(Boolean).join(" · ");
       const text = el("span", "grow");
       text.append(el("span", "name", a.album || "Unknown album"), el("span", "meta", sub));
-      return pickRow("albums", a.album, () => selectAlbum(a.album), cover(a.cover_path), text);
+      return pickRow("albums", albumKey(artist, a.album), () => selectAlbum(a.album), cover(a.cover_path), text);
     }),
   );
 }
@@ -445,7 +448,7 @@ async function selectArtist(name) {
 async function selectAlbum(name) {
   leaveFolder();
   album = name;
-  picked.albums = new Set([name]);
+  picked.albums = new Set([albumKey(artist, name)]);
   clearError();
   markRows();
   if (searching) return;
@@ -473,21 +476,81 @@ async function runSearch(q) {
         pickRow("artists", a.name, () => openHit(a.name), el("span", "grow", a.name), el("span", "meta", String(a.track_count))),
       ),
     );
-  if (!hits.albums.length) empty(els.albums, "No matches");
-  else
-    els.albums.replaceChildren(
-      ...hits.albums.map((a) => {
-        const text = el("span", "grow");
-        text.append(el("span", "name", a.album), el("span", "meta", [a.artist, a.year].filter(Boolean).join(" · ")));
-        return pickRow("albums", a.album, () => openHit(a.artist, a.album), cover(a.cover_path), text);
-      }),
-    );
+  renderAlbumHits(hits.albums, "No matches", (a) => openHit(a.artist, a.album));
   renderTracks(hits.tracks, true);
 }
+
+function renderAlbumHits(list, none, onOpen) {
+  if (!list.length) return empty(els.albums, none);
+  els.albums.replaceChildren(
+    ...list.map((a) => {
+      const text = el("span", "grow");
+      text.append(el("span", "name", a.album), el("span", "meta", [a.artist, a.year].filter(Boolean).join(" · ")));
+      return pickRow("albums", albumKey(a.artist, a.album), () => onOpen(a), cover(a.cover_path), text);
+    }),
+  );
+}
+
+// Where browsing starts: artists (three panes), albums (all albums, then tracks) or all tracks.
+let browse = "artists";
+
+function applyBrowse(mode) {
+  browse = mode;
+  els.panes.dataset.browse = mode;
+  for (const b of document.querySelectorAll("button[data-browse]")) {
+    b.setAttribute("aria-pressed", String(b.dataset.browse === mode));
+  }
+  try {
+    localStorage.setItem("browse", mode);
+  } catch {}
+}
+
+async function setBrowse(mode) {
+  applyBrowse(mode);
+  if (searching) return;
+  leaveFolder();
+  artist = album = null;
+  picked.artists.clear();
+  picked.albums.clear();
+  scope = "tracks";
+  markRows();
+  resetTracks();
+  await showBrowse();
+}
+
+// Fills the panes for the current mode, keeping the open album when there is one.
+async function showBrowse() {
+  if (browse === "artists") return restoreAlbumView();
+  els.tracksHead.textContent = "Tracks";
+  if (browse === "tracks") {
+    const id = ++seq.tracks;
+    const list = await call("list_all_tracks");
+    if (list && id === seq.tracks && !searching && browse === "tracks") renderTracks(list, true);
+    return;
+  }
+  const id = ++seq.albums;
+  const list = await call("list_all_albums");
+  if (!list || id !== seq.albums || searching || browse !== "albums") return;
+  renderAlbumHits(list, "No albums", (a) => {
+    artist = a.artist;
+    selectAlbum(a.album);
+  });
+  markRows();
+  if (album != null) selectAlbum(album);
+}
+
+for (const b of document.querySelectorAll("button[data-browse]")) b.addEventListener("click", () => setBrowse(b.dataset.browse));
+document.addEventListener("keydown", (e) => {
+  const mode = { 1: "artists", 2: "albums", 3: "tracks" }[e.key];
+  if (!mode || !(e.metaKey || e.ctrlKey) || els.libraryView.hidden) return;
+  e.preventDefault();
+  setBrowse(mode);
+});
 
 async function openHit(name, albumName) {
   els.query.value = "";
   searching = false;
+  if (browse !== "artists") applyBrowse("artists");
   heads.artists.textContent = "Artists";
   heads.albums.textContent = "Albums";
   els.tracksHead.textContent = "Tracks";
@@ -524,7 +587,7 @@ els.query.addEventListener("input", () => {
     searching = q !== "";
     if (searching) leaveFolder();
     if (searching) runSearch(q);
-    else restoreAlbumView();
+    else showBrowse();
   }, 250);
 });
 
@@ -615,7 +678,7 @@ async function scan() {
     const stats = await call("scan_library");
     if (stats) {
       els.status.textContent = `${stats.total} tracks (${stats.added} new, ${stats.updated} updated, ${stats.removed} removed)`;
-      await Promise.all([loadArtists(), loadTree()]);
+      await refresh();
     } else {
       els.status.textContent = "";
     }
@@ -652,6 +715,7 @@ async function refresh() {
   const done = [loadArtists(), loadTree()];
   if (folder != null) done.push(openFolder(folder));
   else if (searching) done.push(runSearch(els.query.value.trim()));
+  else if (browse !== "artists") done.push(showBrowse());
   else if (artist != null) {
     const id = ++seq.albums;
     const list = await call("list_albums", { artist });
@@ -1127,7 +1191,7 @@ let sendPaths = [];
 
 async function scopePaths() {
   if (scope === "tracks") return shown.filter((t) => selected.has(t.path)).map((t) => t.path);
-  let albums = [...picked.albums].map((al) => [artist, al]);
+  let albums = [...picked.albums].map((k) => JSON.parse(k));
   if (scope === "artists") {
     const lists = await Promise.all([...picked.artists].map((ar) => call("list_albums", { artist: ar })));
     if (lists.some((l) => !l)) return null;
@@ -2201,12 +2265,18 @@ route();
   showRoot();
   loadTree();
   plLoadList();
+  // The browse mode is remembered per machine; storage can be blocked, so default to artists.
+  let saved = null;
+  try {
+    saved = localStorage.getItem("browse");
+  } catch {}
+  applyBrowse(["albums", "tracks"].includes(saved) ? saved : "artists");
   if (!root) {
     els.status.textContent = "Choose the folder that holds your music.";
     return empty(els.artists, "No library yet");
   }
   els.status.textContent = root;
-  await loadArtists();
+  await showBrowse();
   // Pick up files changed outside the app; unchanged files are skipped, so this is quick.
   await scan();
 })();
