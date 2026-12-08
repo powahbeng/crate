@@ -234,6 +234,9 @@ h2 { margin: 0; padding: 10px 12px; font-size: 13px; color: var(--muted); font-w
 .track:hover { background: color-mix(in srgb, var(--accent) 11%, transparent); }
 .track[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .track[aria-selected="true"] .name { font-weight: 600; }
+.track :is(.name, .meta) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#tracks-pane .head { flex-wrap: wrap; }
+#tracks-pane .head h2 { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .track:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 dialog {

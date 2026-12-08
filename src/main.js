@@ -657,6 +657,9 @@ async function openFolder(dir) {
   searching = false;
   for (const b of els.tree.querySelectorAll("button[data-path]")) b.setAttribute("aria-pressed", String(b.dataset.path === dir));
   els.tracksHead.textContent = baseName(dir);
+  // A folder is its own list, so the artist and album panes step aside.
+  els.panes.dataset.browse = "tracks";
+  for (const b of document.querySelectorAll("button[data-browse]")) b.setAttribute("aria-pressed", "false");
   const id = ++seq.tracks;
   const list = await call("list_folder_tracks", { dir });
   if (!list || id !== seq.tracks || folder !== dir) return;
@@ -667,6 +670,7 @@ function leaveFolder() {
   if (folder == null) return;
   folder = null;
   for (const b of els.tree.querySelectorAll("button[aria-pressed=true]")) b.setAttribute("aria-pressed", "false");
+  applyBrowse(browse);
 }
 
 async function scan() {
