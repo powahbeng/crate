@@ -171,11 +171,7 @@
     <aside id="tags" aria-labelledby="tags-h">
       <div class="head">
         <h2 id="tags-h">Tags</h2>
-        <div class="dock" role="group" aria-label="Panel position">
-          <button type="button" data-dock="left" aria-pressed="false">Left</button>
-          <button type="button" data-dock="top" aria-pressed="false">Top</button>
-          <button type="button" data-dock="right" aria-pressed="true">Right</button>
-        </div>
+        <button id="dock-menu" type="button" class="icon-btn" aria-haspopup="menu" aria-label="Panel position" title="Panel position"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg></button>
         <div id="tag-bar" class="tag-bar" hidden>
           <button id="add-field" type="button" class="quiet add" aria-haspopup="menu">Add field ▾</button>
           <button id="edit-revert" type="button" class="quiet" disabled>Revert</button>
@@ -200,7 +196,6 @@
             <label class="check"><input id="cover-album" type="checkbox" /> Whole album</label>
           </div>
         </div>
-        <dl id="file-info" class="info" hidden></dl>
         <div class="fields">
           <label>Title <input type="text" name="title" autocomplete="off" /></label>
           <label>Artist <input type="text" name="artist" autocomplete="off" /></label>
@@ -212,6 +207,10 @@
           <label>Disc no <input type="text" name="disc_no" inputmode="numeric" autocomplete="off" /></label>
         </div>
         <div id="extra-fields" class="fields"></div>
+        <details id="info-box" class="info-box" hidden>
+          <summary>File details</summary>
+          <dl id="file-info" class="info"></dl>
+        </details>
       </form>
     </aside>
     <footer class="playbar" aria-label="Player">

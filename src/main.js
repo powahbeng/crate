@@ -36,6 +36,8 @@ const els = {
   player: $("#player"),
   now: $("#now"),
   fileInfo: $("#file-info"),
+  infoBox: $("#info-box"),
+  dockMenu: $("#dock-menu"),
   plQ: $("#pl-q"),
   plResults: $("#pl-results"),
   tagsHint: $("#tags-hint"),
@@ -1016,7 +1018,7 @@ async function loadPanel(force = false) {
   els.editForm.hidden = sel.length === 0;
   els.tagBar.hidden = els.editForm.hidden;
   const one = sel.length === 1 ? sel[0].path : "";
-  els.fileInfo.hidden = true;
+  els.infoBox.hidden = true;
   if (!sel.length) return;
   els.editCount.textContent = `${sel.length} ${sel.length === 1 ? "track" : "tracks"}`;
   els.coverName.textContent = "";
@@ -1059,7 +1061,7 @@ function renderInfo(path, i) {
       return d;
     }),
   );
-  els.fileInfo.hidden = false;
+  els.infoBox.hidden = false;
 }
 
 function addField(name) {
@@ -1751,12 +1753,19 @@ function renderDiff(rows) {
   table.append(thead);
   const body = el("tbody");
   for (const r of rows) {
-    for (const d of r.diffs) {
-      const tr = el("tr", d.changed ? "" : "same");
-      const cls = d.changed ? "changed" : "";
-      tr.append(el("td", "", base(r.path)), el("td", "", d.field), el("td", cls, d.old ?? ""), el("td", cls, d.new ?? ""));
-      body.append(tr);
-    }
+    r.diffs
+      .filter((d) => d.changed)
+      .forEach((d, i) => {
+        const tr = el("tr");
+        tr.append(el("td", "", i ? "" : base(r.path)), el("td", "", LABELS[d.field]), el("td", "meta", d.old ?? ""), el("td", "changed", d.new ?? ""));
+        body.append(tr);
+      });
+  }
+  if (!body.children.length) {
+    const td = el("td", "", "The tags already match this release.");
+    td.colSpan = 4;
+    body.append(el("tr"));
+    body.firstChild.append(td);
   }
   table.append(body);
   els.matchDiff.replaceChildren(table);
@@ -2181,9 +2190,10 @@ document.addEventListener("contextmenu", (e) => {
 });
 
 // Sidebar sections remember whether they are folded; storage can be blocked, so default open.
-for (const d of [els.plSide, els.fixSide, els.libSide]) {
+for (const d of [els.plSide, els.fixSide, els.libSide, els.infoBox]) {
   try {
-    if (localStorage.getItem(`fold:${d.id}`) === "1") d.open = false;
+    const saved = localStorage.getItem(`fold:${d.id}`);
+    if (saved) d.open = saved === "0";
   } catch {}
   d.addEventListener("toggle", () => {
     try {
@@ -2240,14 +2250,19 @@ for (const bar of els.panes.querySelectorAll(".split")) {
 // Tag panel position, remembered per machine; storage can be blocked, so default to right.
 function setDock(side) {
   document.body.dataset.dock = side;
-  for (const b of document.querySelectorAll("[data-dock]")) {
-    if (b.tagName === "BUTTON") b.setAttribute("aria-pressed", String(b.dataset.dock === side));
-  }
   try {
     localStorage.setItem("dock", side);
   } catch {}
 }
-for (const b of document.querySelectorAll("button[data-dock]")) b.addEventListener("click", () => setDock(b.dataset.dock));
+els.dockMenu.addEventListener("click", () =>
+  popMenu(
+    [["Left", "left"], ["Top", "top"], ["Right", "right"]].map(([text, side]) => ({
+      text,
+      checked: document.body.dataset.dock === side,
+      action: () => setDock(side),
+    })),
+  ),
+);
 try {
   const saved = localStorage.getItem("dock");
   if (["left", "top", "right"].includes(saved)) setDock(saved);
