@@ -17,6 +17,10 @@
           <summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M4 12h10M4 18h6"/><circle cx="18" cy="17" r="2.5"/><path d="M20.5 17V6"/></svg><span class="grow">Playlists</span><button id="pl-new" type="button" class="side-add" aria-label="New playlist" title="New playlist">+</button></summary>
           <div id="pl-list" class="tree"></div>
         </details>
+        <details id="fix-side" class="side" open hidden>
+          <summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9M4 12h6M4 18h6"/><path d="m13 16 3 3 5-6"/></svg><span class="grow">Cleanup</span></summary>
+          <div id="issues" class="tree"></div>
+        </details>
         <details id="lib-side" class="side" open>
           <summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="grow">Folders</span></summary>
           <div id="tree" class="tree"></div>
@@ -41,9 +45,8 @@
             <button type="button" data-browse="albums" aria-pressed="false" title="Browse by album (⌘2)" aria-keyshortcuts="Meta+2">Albums</button>
             <button type="button" data-browse="tracks" aria-pressed="false" title="Browse by track (⌘3)" aria-keyshortcuts="Meta+3">Tracks</button>
           </div>
-          <button id="send-open" type="button" disabled>Add to playlist</button>
+          <button id="panel-toggle" type="button" class="icon-btn" aria-label="Tag panel" aria-controls="tags" aria-expanded="true" title="Show or hide the tag panel (⌘I)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M14.5 5v14"/></svg></button>
         </header>
-        <p id="status" role="status"></p>
         <p id="error" role="alert" hidden></p>
         <div id="panes" class="panes">
           <section id="artists-pane" aria-labelledby="artists-h">
@@ -52,7 +55,10 @@
           </section>
           <div class="split" role="separator" aria-orientation="vertical" aria-label="Resize artists" tabindex="0" data-col="0"></div>
           <section aria-labelledby="albums-h">
-            <h2 id="albums-h">Albums</h2>
+            <div class="head">
+              <h2 id="albums-h">Albums</h2>
+              <div class="tools"><button id="albums-back" type="button">All albums</button></div>
+            </div>
             <ul id="albums"></ul>
           </section>
           <div class="split" role="separator" aria-orientation="vertical" aria-label="Resize albums" tabindex="0" data-col="1"></div>
@@ -60,19 +66,34 @@
             <div class="head">
               <h2 id="tracks-h">Tracks</h2>
               <div class="tools">
-                <button id="grid-toggle" type="button" aria-pressed="false">Table</button>
-                <button id="rename-open" type="button" disabled>Rename files</button>
-                <button id="match-open" type="button" disabled>Match</button>
+                <select id="filter-format" aria-label="Filter by format" hidden></select>
+                <select id="filter-genre" aria-label="Filter by genre" hidden></select>
+                <button id="grid-toggle" type="button" aria-pressed="false" title="Edit tags in a table">Table</button>
               </div>
+            </div>
+            <div id="cols" class="cols" role="group" aria-label="Sort by">
+              <button type="button" data-sort="track_no">#</button>
+              <button type="button" data-sort="title">Title</button>
+              <button type="button" data-sort="artist" class="far">Artist</button>
+              <button type="button" data-sort="album" class="far">Album</button>
+              <button type="button" data-sort="year" class="far">Year</button>
+              <button type="button" data-sort="genre" class="far">Genre</button>
+              <button type="button" data-sort="format" class="far">Format</button>
+              <button type="button" data-sort="duration_ms" class="end">Time</button>
             </div>
             <ul id="tracks" role="listbox" aria-multiselectable="true" aria-labelledby="tracks-h"></ul>
             <div id="grid" class="grid" hidden>
               <table>
                 <thead>
                   <tr>
-                    <th scope="col">Title</th><th scope="col">Artist</th><th scope="col">Album artist</th>
-                    <th scope="col">Album</th><th scope="col">Year</th><th scope="col">Track</th>
-                    <th scope="col">Disc</th><th scope="col">Genre</th>
+                    <th scope="col"><button type="button" data-sort="title">Title</button></th>
+                    <th scope="col"><button type="button" data-sort="artist">Artist</button></th>
+                    <th scope="col"><button type="button" data-sort="album_artist">Album artist</button></th>
+                    <th scope="col"><button type="button" data-sort="album">Album</button></th>
+                    <th scope="col"><button type="button" data-sort="year">Year</button></th>
+                    <th scope="col"><button type="button" data-sort="track_no">Track</button></th>
+                    <th scope="col"><button type="button" data-sort="disc_no">Disc</button></th>
+                    <th scope="col"><button type="button" data-sort="genre">Genre</button></th>
                   </tr>
                 </thead>
                 <tbody id="grid-rows"></tbody>
@@ -83,6 +104,16 @@
               <button id="grid-save" type="button" disabled>Save</button>
             </div>
           </section>
+        </div>
+        <div class="bar">
+          <span id="bar-count" class="bar-count"></span>
+          <div id="bar-tools" class="tools" role="group" aria-label="Selected items" hidden>
+            <button id="bar-play" type="button">Play</button>
+            <button id="send-open" type="button">Add to playlist</button>
+            <button id="fix-open" type="button" aria-haspopup="menu">Fix tags ▾</button>
+          </div>
+          <p id="status" role="status"></p>
+          <button id="undo" type="button" hidden>Undo</button>
         </div>
       </div>
       <div id="playlists-view" hidden>
@@ -161,11 +192,7 @@
     <aside id="tags" aria-labelledby="tags-h">
       <div class="head">
         <h2 id="tags-h">Tags</h2>
-        <div class="dock" role="group" aria-label="Panel position">
-          <button type="button" data-dock="left" aria-pressed="false">Left</button>
-          <button type="button" data-dock="top" aria-pressed="false">Top</button>
-          <button type="button" data-dock="right" aria-pressed="true">Right</button>
-        </div>
+        <button id="dock-menu" type="button" class="icon-btn" aria-haspopup="menu" aria-label="Panel position" title="Panel position"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg></button>
         <div id="tag-bar" class="tag-bar" hidden>
           <button id="add-field" type="button" class="quiet add" aria-haspopup="menu">Add field ▾</button>
           <button id="edit-revert" type="button" class="quiet" disabled>Revert</button>
@@ -190,7 +217,6 @@
             <label class="check"><input id="cover-album" type="checkbox" /> Whole album</label>
           </div>
         </div>
-        <dl id="file-info" class="info" hidden></dl>
         <div class="fields">
           <label>Title <input type="text" name="title" autocomplete="off" /></label>
           <label>Artist <input type="text" name="artist" autocomplete="off" /></label>
@@ -202,12 +228,18 @@
           <label>Disc no <input type="text" name="disc_no" inputmode="numeric" autocomplete="off" /></label>
         </div>
         <div id="extra-fields" class="fields"></div>
+        <details id="info-box" class="info-box" hidden>
+          <summary>File details</summary>
+          <dl id="file-info" class="info"></dl>
+        </details>
       </form>
     </aside>
     <footer class="playbar" aria-label="Player">
       <p id="now" class="now">Double-click a track to play it.</p>
       <audio id="player" preload="metadata"></audio>
+      <button id="prev-btn" type="button" class="icon-btn" aria-label="Previous track" title="Previous track" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6v12l-9-6zM6 6v12"/></svg></button>
       <button id="play-btn" type="button" class="icon-btn play" aria-label="Play" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path id="play-shape" d="M8 5v14l11-7z"/></svg></button>
+      <button id="next-btn" type="button" class="icon-btn" aria-label="Next track" title="Next track" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6v12l9-6zM18 6v12"/></svg></button>
       <span id="pos" class="time">0:00</span>
       <input id="seek" class="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Position" disabled />
       <span id="dur" class="time">0:00</span>
@@ -248,9 +280,35 @@
         </div>
       </form>
     </dialog>
-    <dialog id="match-dlg" aria-label="Match album">
+    <dialog id="fill-dlg" aria-labelledby="fill-h">
+      <form id="fill-form">
+        <h2 id="fill-h">Tags from file names</h2>
+        <label>File names look like <select id="fill-preset"></select></label>
+        <label>Pattern <input id="fill-pattern" type="text" autocomplete="off" spellcheck="false" /></label>
+        <label class="check"><input id="fill-empty" type="checkbox" checked /> Only fill tags that are empty</label>
+        <div class="preview">
+          <table>
+            <thead>
+              <tr><th scope="col">File</th><th scope="col">Tags to write</th></tr>
+            </thead>
+            <tbody id="fill-rows"></tbody>
+          </table>
+        </div>
+        <p id="fill-error" class="error" role="alert" hidden></p>
+        <div class="actions">
+          <button type="button" data-close>Cancel</button>
+          <button id="fill-apply" type="submit" disabled>Save tags</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="match-dlg" aria-labelledby="match-h">
       <div id="match-body">
-        <h2>Match album</h2>
+        <h2 id="match-h">Match album</h2>
+        <form id="match-form" class="match-form">
+          <label>Artist <input id="match-artist" type="text" autocomplete="off" /></label>
+          <label>Album <input id="match-album" type="text" autocomplete="off" /></label>
+          <button id="match-search" type="submit">Search</button>
+        </form>
         <p id="match-status" class="meta" role="status"></p>
         <ul id="match-list" class="cands"></ul>
         <div id="match-diff" class="preview" hidden></div>
@@ -265,6 +323,11 @@
           <button id="match-apply" type="button" disabled>Apply</button>
         </div>
       </div>
+    </dialog>
+    <dialog id="keys-dlg" aria-labelledby="keys-h">
+      <h2 id="keys-h">Keyboard shortcuts</h2>
+      <div id="keys" class="keys"></div>
+      <div class="actions"><button type="button" data-close>Close</button></div>
     </dialog>
     <dialog id="dev-dlg" aria-labelledby="dev-dlg-h">
       <form id="dev-form" method="dialog">

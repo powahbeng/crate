@@ -10,12 +10,13 @@ const els = {
   progress: $("#progress"),
   query: $("#query"),
   status: $("#status"),
+  undo: $("#undo"),
   error: $("#error"),
   artists: $("#artists"),
   albums: $("#albums"),
+  albumsBack: $("#albums-back"),
   tracks: $("#tracks"),
   tracksHead: $("#tracks-h"),
-  renameOpen: $("#rename-open"),
   panes: $("#panes"),
   artistsPane: $("#artists-pane"),
   sendOpen: $("#send-open"),
@@ -28,6 +29,10 @@ const els = {
   sendError: $("#send-error"),
   sendOk: $("#send-ok"),
   gridToggle: $("#grid-toggle"),
+  cols: $("#cols"),
+  tracksPane: $("#tracks-pane"),
+  filterFormat: $("#filter-format"),
+  filterGenre: $("#filter-genre"),
   grid: $("#grid"),
   gridRows: $("#grid-rows"),
   gridActions: $("#grid-actions"),
@@ -36,6 +41,9 @@ const els = {
   player: $("#player"),
   now: $("#now"),
   fileInfo: $("#file-info"),
+  infoBox: $("#info-box"),
+  dockMenu: $("#dock-menu"),
+  panelToggle: $("#panel-toggle"),
   plQ: $("#pl-q"),
   plResults: $("#pl-results"),
   tagsHint: $("#tags-hint"),
@@ -53,6 +61,8 @@ const els = {
   volume: $("#volume"),
   mute: $("#mute"),
   playBtn: $("#play-btn"),
+  prevBtn: $("#prev-btn"),
+  nextBtn: $("#next-btn"),
   seek: $("#seek"),
   pos: $("#pos"),
   dur: $("#dur"),
@@ -66,7 +76,24 @@ const els = {
   renameRows: $("#rename-rows"),
   renameError: $("#rename-error"),
   renameApply: $("#rename-apply"),
-  matchOpen: $("#match-open"),
+  matchForm: $("#match-form"),
+  matchArtist: $("#match-artist"),
+  matchAlbum: $("#match-album"),
+  matchSearch: $("#match-search"),
+  fillDlg: $("#fill-dlg"),
+  fillForm: $("#fill-form"),
+  fillPreset: $("#fill-preset"),
+  fillPattern: $("#fill-pattern"),
+  fillEmpty: $("#fill-empty"),
+  fillRows: $("#fill-rows"),
+  fillError: $("#fill-error"),
+  fillApply: $("#fill-apply"),
+  barCount: $("#bar-count"),
+  barTools: $("#bar-tools"),
+  barPlay: $("#bar-play"),
+  fixOpen: $("#fix-open"),
+  fixSide: $("#fix-side"),
+  issues: $("#issues"),
   matchDlg: $("#match-dlg"),
   matchStatus: $("#match-status"),
   matchList: $("#match-list"),
@@ -123,8 +150,8 @@ let root = "";
 let artist = null;
 let album = null;
 let searching = false;
-// Folder shown in the Tracks pane, or null for artist/album browsing.
-let folder = null;
+// A folder or cleanup list from the sidebar that fills the Tracks pane, or null while browsing.
+let side = null;
 // Bumped per request so a slow older response can't overwrite a newer one.
 const seq = { artists: 0, albums: 0, tracks: 0 };
 
@@ -153,6 +180,38 @@ async function call(cmd, args, out = els.error) {
     showError(`${cmd}: ${err}`, out);
   }
 }
+
+// The status line. `undo` offers to take back the tag save it reports.
+function say(text, undo = false) {
+  els.status.textContent = text;
+  els.undo.hidden = !undo;
+}
+
+// Writes tags as one undo step. Returns the tracks that failed, or null when nothing was written.
+async function saveTags(items, out = els.error) {
+  const failed = await call("write_tags", { items }, out);
+  if (!failed) return null;
+  if (failed.length) showError(failed.map((f) => `${baseName(f.path)}: ${f.error}`).join("\n"), out);
+  const n = items.length - failed.length;
+  if (n) say(`Tags saved on ${plural(n, "track")}.`, true);
+  return failed;
+}
+
+async function undoTags() {
+  if (dirty.size || coverChange || gridEdits.size) return say("Save or revert your open edits first, then undo.");
+  // A second click while this runs would take back the save before it as well.
+  if (els.undo.disabled) return;
+  els.undo.disabled = true;
+  clearError();
+  const done = await call("undo_tags");
+  els.undo.disabled = false;
+  if (!done) return;
+  if (done.failures.length) showError(done.failures.map((f) => `${baseName(f.path)}: ${f.error}`).join("\n"));
+  await refresh();
+  await loadPanel(true);
+  say(done.count ? `Put back the old tags on ${plural(done.count, "track")}.` : "Nothing to undo.");
+}
+els.undo.addEventListener("click", undoTags);
 
 function fmtTime(ms) {
   if (ms == null) return "";
@@ -219,14 +278,16 @@ function markRows() {
       b.setAttribute("aria-pressed", String(picked[kind].has(b.dataset.name)));
     }
   }
-  updateSend();
+  updateBar();
 }
 
-function updateSend() {
-  const n = scope === "tracks" ? selected.size : picked[scope].size;
+const picks = () => (scope === "tracks" ? selected.size : picked[scope].size);
+
+function updateBar() {
+  const n = picks();
   const noun = { tracks: "track", albums: "album", artists: "artist" }[scope];
-  els.sendOpen.disabled = n === 0;
-  els.sendOpen.textContent = n ? `Add ${n} ${noun}${n === 1 ? "" : "s"} to playlist` : "Add to playlist";
+  els.barTools.hidden = n === 0;
+  els.barCount.textContent = n ? `${plural(n, noun)} selected` : shown.length ? plural(shown.length, "track") : "";
 }
 
 function renderArtists(list) {
@@ -267,20 +328,93 @@ function syncSelection() {
     li.setAttribute("aria-selected", String(selected.has(shown[i].path)));
     li.tabIndex = i === cur ? 0 : -1;
   });
-  els.renameOpen.disabled = selected.size === 0;
-  els.matchOpen.disabled = searching || album == null;
-  updateSend();
+  updateBar();
   loadPanel();
 }
 
 function resetTracks() {
-  shown = [];
+  shown = loaded = [];
+  loadedKey = "";
+  els.filterFormat.hidden = els.filterGenre.hidden = true;
   selected.clear();
   els.tracks.replaceChildren();
   syncSelection();
 }
 
-function renderTracks(list, withArtist) {
+// The list as loaded; `shown` is what is left of it after filtering, in sorted order.
+let loaded = [];
+let loadedKey = "";
+let withArtist = false;
+let sort = { by: null, down: false };
+
+const format = (t) => (t.audio_path ?? t.path).split(".").pop().toUpperCase();
+const SORT = {
+  format,
+  // Disc first, so a two-disc album stays in playing order.
+  track_no: (t) => (t.track_no == null ? null : (t.disc_no ?? 0) * 10000 + t.track_no),
+};
+const { compare } = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+const byPath = (a, b) => compare(a.path, b.path);
+
+function sorted(list) {
+  if (!sort.by) return list;
+  const get = SORT[sort.by] ?? ((t) => t[sort.by]);
+  // Tracks without a value stay at the end in both directions.
+  return list
+    .map((t) => [get(t), t])
+    .sort(([a], [b]) => {
+      if (a == null || b == null) return (a == null) - (b == null);
+      return (typeof a === "number" ? a - b : compare(a, b)) * (sort.down ? -1 : 1);
+    })
+    .map(([, t]) => t);
+}
+
+function fillFilter(select, all, values) {
+  const names = [...new Set(values.filter(Boolean))].sort(compare);
+  const keep = names.includes(select.value) ? select.value : "";
+  select.replaceChildren(Object.assign(el("option", "", all), { value: "" }), ...names.map((n) => el("option", "", n)));
+  select.value = keep;
+  // Stays while it filters, or there would be no way to switch it off.
+  select.hidden = names.length < 2 && !keep;
+}
+
+function renderTracks(list, artists) {
+  // A different list starts unsorted and unfiltered; a reload of the same one keeps both.
+  const key = JSON.stringify([side?.key, browse, searching && els.query.value, artist, album]);
+  if (key !== loadedKey) {
+    loadedKey = key;
+    sort = { by: null, down: false };
+    els.filterFormat.value = els.filterGenre.value = "";
+  }
+  loaded = list;
+  withArtist = artists;
+  fillFilter(els.filterFormat, "All formats", list.map(format));
+  fillFilter(els.filterGenre, "All genres", list.map((t) => t.genre));
+  arrange();
+}
+
+function arrange() {
+  const [f, g] = [els.filterFormat.value, els.filterGenre.value];
+  for (const b of els.tracksPane.querySelectorAll("[data-sort]")) {
+    const on = b.dataset.sort === sort.by;
+    b.dataset.dir = on ? (sort.down ? "down" : "up") : "";
+    const name = b.dataset.sort === "track_no" ? "Track number" : b.textContent;
+    b.setAttribute("aria-label", on ? `${name}, sorted ${sort.down ? "down" : "up"}` : name);
+  }
+  showTracks(sorted(loaded.filter((t) => (!f || format(t) === f) && (!g || t.genre === g))));
+}
+
+// Up, then down, then back to the list's own order.
+els.tracksPane.addEventListener("click", (e) => {
+  const by = e.target.closest("[data-sort]")?.dataset.sort;
+  if (!by) return;
+  sort = sort.by !== by ? { by, down: false } : sort.down ? { by: null, down: false } : { by, down: true };
+  arrange();
+});
+for (const s of [els.filterFormat, els.filterGenre]) s.addEventListener("change", arrange);
+
+function showTracks(list) {
   shown = list;
   if (gridOn) renderGrid();
   const paths = new Set(list.map((t) => t.path));
@@ -288,7 +422,7 @@ function renderTracks(list, withArtist) {
   cur = Math.min(cur, Math.max(list.length - 1, 0));
   anchor = Math.min(anchor, Math.max(list.length - 1, 0));
   if (!list.length) {
-    els.tracks.replaceChildren(el("li", "empty", searching ? "No matches" : "No tracks"));
+    els.tracks.replaceChildren(el("li", "empty", searching ? "No matches" : side?.none ?? "No tracks"));
     return syncSelection();
   }
   els.tracks.replaceChildren(
@@ -301,13 +435,15 @@ function renderTracks(list, withArtist) {
       text.append(el("span", "name", t.title || "Untitled"));
       if (withArtist) {
         const sub = [t.artist, t.album].filter(Boolean).join(" · ");
-        text.append(el("span", "meta", sub));
+        text.append(el("span", "meta near", sub));
       }
-      li.append(el("span", "no", no), text, el("span", "meta", fmtTime(t.duration_ms)));
+      const far = [t.artist, t.album, t.year, t.genre, format(t)].map((v) => el("span", "meta far", String(v ?? "")));
+      li.append(el("span", "no", no), text, ...far, el("span", "meta end", fmtTime(t.duration_ms)));
       return li;
     }),
   );
   syncSelection();
+  markPlaying();
 }
 
 function selectRange(a, b) {
@@ -353,50 +489,114 @@ els.tracks.addEventListener("keydown", (e) => {
     syncSelection();
   } else if (e.key === "Enter") {
     e.preventDefault();
-    play();
+    playFrom(shown, cur);
   }
 });
 
 els.tracks.addEventListener("dblclick", (e) => {
-  if (e.target.closest("li.track")) play();
+  if (e.target.closest("li.track")) playFrom(shown, cur);
 });
 
-// The bar keeps playing while you browse; only play() changes the track.
+// The bar keeps playing while you browse: the list you started from is the queue.
 // CUE tracks play a slice of the album file: seek to the start, pause at the next track.
 // Our own transport over a bare <audio>, so there is one volume control, and a CUE track's
 // timeline runs from its own start (offset into the album file) to its own end.
 let clip = { start: 0, end: null };
 const clock = (s) => fmtTime(Math.max(0, s) * 1000) || "0:00";
 
-function play(t = shown[cur]) {
-  if (!t) return;
-  els.now.textContent = [t.title || "Untitled", t.artist].filter(Boolean).join(" · ");
-  const src = convertFileSrc(t.audio_path ?? t.path);
-  const start = (t.start_ms ?? 0) / 1000;
-  clip = { start, end: t.audio_path && t.duration_ms ? start + t.duration_ms / 1000 : null };
-  if (els.player.src !== src) els.player.src = src;
-  els.player.currentTime = start;
-  els.playBtn.disabled = els.seek.disabled = false;
-  els.player.play().catch((err) => showError(`play: ${err}`));
+let queue = [];
+let at = -1;
+// Only a playback error is cleared by the next track; other errors stay until they are read.
+let playFailed = false;
+
+function playFrom(list, i) {
+  if (!list[i]) return;
+  queue = [...list];
+  at = i;
+  play();
 }
+
+const clipOf = (t) => {
+  const start = (t.start_ms ?? 0) / 1000;
+  return { start, end: t.audio_path && t.duration_ms ? start + t.duration_ms / 1000 : null };
+};
+
+function play() {
+  const t = queue[at];
+  if (playFailed) clearError();
+  playFailed = false;
+  const src = new URL(convertFileSrc(t.audio_path ?? t.path), location.href).href;
+  const last = clip;
+  clip = clipOf(t);
+  // The next CUE track starts where this one ends, so let the file run on without a gap.
+  const runsOn = els.player.src === src && last.end != null && Math.abs(last.end - clip.start) < 0.1 && Math.abs(els.player.currentTime - clip.start) < 0.5;
+  // Load even when it is the same file: seeking a finished one back and playing it can leave
+  // WebKit stuck at 0:00. A CUE track further in waits for the metadata before it seeks.
+  if (!runsOn) {
+    els.player.src = src;
+    const { start } = clip;
+    if (start) els.player.addEventListener("loadedmetadata", () => clip.start === start && (els.player.currentTime = start), { once: true });
+  }
+  els.now.textContent = [t.title || "Untitled", t.artist].filter(Boolean).join(" · ");
+  els.playBtn.disabled = els.seek.disabled = els.prevBtn.disabled = false;
+  els.nextBtn.disabled = at >= queue.length - 1;
+  markPlaying();
+  // Shows in Control Center and makes the media keys skip tracks.
+  if (navigator.mediaSession) {
+    navigator.mediaSession.metadata = new MediaMetadata({ title: t.title ?? "", artist: t.artist ?? "", album: t.album ?? "" });
+  }
+  els.player.play().catch((err) => {
+    // Skipping on before a track has loaded is not an error.
+    if (err.name === "AbortError") return;
+    playFailed = true;
+    showError(err.name === "NotSupportedError" ? `Crate can't play this ${format(t)} file.` : `play: ${err}`);
+  });
+}
+
+function skip(by) {
+  if (!queue.length) return;
+  // Back restarts a track that is already under way, like other players do.
+  if (by < 0 && (at === 0 || els.player.currentTime - clip.start > 3)) els.player.currentTime = clip.start;
+  else if (queue[at + by]) {
+    at += by;
+    play();
+  }
+}
+
+// A track finished: go on, or stop at its start when it was the last one.
+function trackEnd() {
+  if (queue[at + 1]) return skip(1);
+  els.player.pause();
+  els.player.currentTime = clip.start;
+}
+
+function markPlaying() {
+  const path = queue[at]?.path;
+  els.tracks.querySelectorAll("li.track").forEach((li, i) => li.classList.toggle("playing", shown[i].path === path));
+  els.plEntries.querySelectorAll("tr[data-i]").forEach((tr) => tr.classList.toggle("playing", plEntries[Number(tr.dataset.i)].path === path));
+}
+
+els.prevBtn.addEventListener("click", () => skip(-1));
+els.nextBtn.addEventListener("click", () => skip(1));
+navigator.mediaSession?.setActionHandler("previoustrack", () => skip(-1));
+navigator.mediaSession?.setActionHandler("nexttrack", () => skip(1));
 
 function showPos() {
   const end = clip.end ?? els.player.duration;
   const len = Number.isFinite(end) ? end - clip.start : 0;
-  const at = els.player.currentTime - clip.start;
+  const now = els.player.currentTime - clip.start;
   els.seek.max = String(Math.max(len, 0.1));
-  if (!els.seek.matches(":active")) els.seek.value = String(Math.max(0, at));
-  els.pos.textContent = clock(at);
+  if (!els.seek.matches(":active")) els.seek.value = String(Math.max(0, now));
+  els.pos.textContent = clock(now);
   els.dur.textContent = clock(len);
 }
 
 els.player.addEventListener("timeupdate", () => {
-  if (clip.end != null && els.player.currentTime >= clip.end) {
-    els.player.pause();
-    els.player.currentTime = clip.start;
-  }
+  if (clip.end != null && els.player.currentTime >= clip.end && !els.player.paused) trackEnd();
   showPos();
 });
+// `ended` is false when timeupdate has already moved on from a CUE track at the end of its file.
+els.player.addEventListener("ended", () => els.player.ended && trackEnd());
 els.player.addEventListener("loadedmetadata", showPos);
 for (const ev of ["play", "pause"]) {
   els.player.addEventListener(ev, () => {
@@ -429,7 +629,7 @@ async function loadArtists() {
 }
 
 async function selectArtist(name) {
-  leaveFolder();
+  leaveSide();
   artist = name;
   album = null;
   picked.artists = new Set([name]);
@@ -446,14 +646,17 @@ async function selectArtist(name) {
 }
 
 async function selectAlbum(name) {
-  leaveFolder();
+  leaveSide();
   album = name;
   picked.albums = new Set([albumKey(artist, name)]);
   clearError();
   markRows();
-  if (searching) return;
+  if (!searching) await loadAlbum();
+}
+
+async function loadAlbum() {
   const id = ++seq.tracks;
-  const list = await call("list_tracks", { artist, album: name });
+  const list = await call("list_tracks", { artist, album });
   if (!list || id !== seq.tracks || searching) return;
   renderTracks(list, false);
 }
@@ -464,6 +667,7 @@ const heads = { artists: $("#artists-h"), albums: $("#albums-h") };
 async function runSearch(q) {
   const id = ++seq.tracks;
   seq.albums++;
+  setAlbumGrid(false);
   const hits = await call("search_all", { query: q });
   if (!hits || id !== seq.tracks || !searching) return;
   heads.artists.textContent = `Artists (${hits.artists.length})`;
@@ -494,6 +698,39 @@ function renderAlbumHits(list, none, onOpen) {
 // Where browsing starts: artists (three panes), albums (all albums, then tracks) or all tracks.
 let browse = "artists";
 
+// Albums start as a grid of covers; an open album or a search shrinks it to a list beside the tracks.
+let gridTop = 0;
+function setAlbumGrid(on) {
+  if (on === els.panes.hasAttribute("data-covers")) return;
+  if (!on) gridTop = els.albums.scrollTop;
+  els.panes.toggleAttribute("data-covers", on);
+  if (on) els.albums.scrollTop = gridTop;
+  else els.albums.querySelector("[aria-pressed=true]")?.scrollIntoView({ block: "nearest" });
+}
+
+function closeAlbum() {
+  seq.tracks++;
+  artist = album = null;
+  picked.albums.clear();
+  scope = "tracks";
+  setAlbumGrid(true);
+  markRows();
+  resetTracks();
+}
+els.albumsBack.addEventListener("click", () => {
+  if (searching) {
+    els.query.value = "";
+    searching = false;
+    return setBrowse("albums");
+  }
+  closeAlbum();
+  els.albums.querySelector("button")?.focus();
+});
+els.panes.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || els.panes.dataset.browse !== "albums" || album == null || searching) return;
+  closeAlbum();
+});
+
 function applyBrowse(mode) {
   browse = mode;
   els.panes.dataset.browse = mode;
@@ -508,7 +745,7 @@ function applyBrowse(mode) {
 async function setBrowse(mode) {
   applyBrowse(mode);
   if (searching) return;
-  leaveFolder();
+  leaveSide();
   artist = album = null;
   picked.artists.clear();
   picked.albums.clear();
@@ -521,7 +758,10 @@ async function setBrowse(mode) {
 // Fills the panes for the current mode, keeping the open album when there is one.
 async function showBrowse() {
   if (browse === "artists") return restoreAlbumView();
+  heads.artists.textContent = "Artists";
+  heads.albums.textContent = "Albums";
   els.tracksHead.textContent = "Tracks";
+  setAlbumGrid(browse === "albums" && album == null);
   if (browse === "tracks") {
     const id = ++seq.tracks;
     const list = await call("list_all_tracks");
@@ -534,19 +774,13 @@ async function showBrowse() {
   renderAlbumHits(list, "No albums", (a) => {
     artist = a.artist;
     selectAlbum(a.album);
+    setAlbumGrid(false);
   });
   markRows();
-  if (album != null) selectAlbum(album);
+  if (album != null) await loadAlbum();
 }
 
 for (const b of document.querySelectorAll("button[data-browse]")) b.addEventListener("click", () => setBrowse(b.dataset.browse));
-document.addEventListener("keydown", (e) => {
-  const mode = { 1: "artists", 2: "albums", 3: "tracks" }[e.key];
-  if (!mode || !(e.metaKey || e.ctrlKey) || els.libraryView.hidden) return;
-  e.preventDefault();
-  setBrowse(mode);
-});
-
 async function openHit(name, albumName) {
   els.query.value = "";
   searching = false;
@@ -572,10 +806,7 @@ async function restoreAlbumView() {
   if (albums && !searching) renderAlbums(albums);
   markRows();
   if (album == null) return resetTracks();
-  const id = ++seq.tracks;
-  const list = await call("list_tracks", { artist, album });
-  if (!list || id !== seq.tracks || searching) return;
-  renderTracks(list, false);
+  await loadAlbum();
 }
 
 let timer;
@@ -585,7 +816,7 @@ els.query.addEventListener("input", () => {
     const q = els.query.value.trim();
     clearError();
     searching = q !== "";
-    if (searching) leaveFolder();
+    if (searching) leaveSide();
     if (searching) runSearch(q);
     else showBrowse();
   }, 250);
@@ -631,10 +862,11 @@ async function loadTree() {
 function treeNode(name, node, open, isRoot) {
   const btn = el("button", "tree-pick", name);
   btn.type = "button";
-  btn.dataset.path = node.path;
   btn.title = `${node.path} (${node.count} tracks)`;
-  btn.setAttribute("aria-pressed", String(folder === node.path));
-  btn.addEventListener("click", () => openFolder(node.path));
+  const it = { key: `folder:${node.path}`, cmd: "list_folder_tracks", args: { dir: node.path }, title: baseName(node.path) };
+  btn.dataset.side = it.key;
+  btn.setAttribute("aria-pressed", String(side?.key === it.key));
+  btn.addEventListener("click", () => openSide(it));
   if (!node.kids.size) {
     const leaf = el("div", "tree-leaf");
     leaf.append(btn);
@@ -650,37 +882,79 @@ function treeNode(name, node, open, isRoot) {
   return d;
 }
 
-async function openFolder(dir) {
-  folder = dir;
+const markSide = () => {
+  for (const b of els.sideTrees.querySelectorAll("button[data-side]")) b.setAttribute("aria-pressed", String(b.dataset.side === side?.key));
+};
+
+async function openSide(it) {
+  side = it;
   location.hash = "#library";
   els.query.value = "";
   searching = false;
-  for (const b of els.tree.querySelectorAll("button[data-path]")) b.setAttribute("aria-pressed", String(b.dataset.path === dir));
-  els.tracksHead.textContent = baseName(dir);
+  markSide();
+  els.tracksHead.textContent = it.title;
+  // It is its own list, so the artist and album panes step aside.
+  els.panes.dataset.browse = "tracks";
+  for (const b of document.querySelectorAll("button[data-browse]")) b.setAttribute("aria-pressed", "false");
   const id = ++seq.tracks;
-  const list = await call("list_folder_tracks", { dir });
-  if (!list || id !== seq.tracks || folder !== dir) return;
+  const list = await call(it.cmd, it.args);
+  if (!list || id !== seq.tracks || side !== it) return;
+  scope = "tracks";
+  // Track 2 before track 10. Duplicates keep their order, twins side by side.
+  if (it.key !== "issue:duplicate") list.sort(byPath);
   renderTracks(list, true);
 }
 
-function leaveFolder() {
-  if (folder == null) return;
-  folder = null;
-  for (const b of els.tree.querySelectorAll("button[aria-pressed=true]")) b.setAttribute("aria-pressed", "false");
+function leaveSide() {
+  if (side == null) return;
+  side = null;
+  markSide();
+  applyBrowse(browse);
+}
+
+// Names match ISSUES in browse.rs. The section hides when there is nothing to fix.
+const ISSUES = {
+  artist: "No artist",
+  album: "No album",
+  track_no: "No track number",
+  year: "No year",
+  genre: "No genre",
+  cover: "No cover",
+  duplicate: "Duplicates",
+};
+
+async function loadIssues() {
+  const list = await call("list_issues");
+  if (!list) return;
+  els.fixSide.hidden = !list.length;
+  els.issues.replaceChildren(
+    ...list.map(([issue, n]) => {
+      const it = { key: `issue:${issue}`, cmd: "list_issue_tracks", args: { issue }, title: ISSUES[issue], none: "All fixed." };
+      const btn = el("button", "tree-pick counted");
+      btn.type = "button";
+      btn.append(el("span", "", ISSUES[issue]), el("span", "meta", String(n)));
+      btn.dataset.side = it.key;
+      btn.addEventListener("click", () => openSide(it));
+      const leaf = el("div", "tree-leaf");
+      leaf.append(btn);
+      return leaf;
+    }),
+  );
+  markSide();
 }
 
 async function scan() {
   els.pick.disabled = els.rescan.disabled = true;
-  els.status.textContent = "Scanning…";
+  say("Scanning…");
   els.progress.value = 0;
   els.progress.hidden = false;
   try {
     const stats = await call("scan_library");
     if (stats) {
-      els.status.textContent = `${stats.total} tracks (${stats.added} new, ${stats.updated} updated, ${stats.removed} removed)`;
+      say(`${stats.total} tracks (${stats.added} new, ${stats.updated} updated, ${stats.removed} removed)`);
       await refresh();
     } else {
-      els.status.textContent = "";
+      say("");
     }
   } finally {
     els.progress.hidden = true;
@@ -694,7 +968,8 @@ async function chooseFolder() {
   const dir = await call("pick_root");
   if (dir) {
     root = dir;
-    folder = null;
+    side = null;
+    applyBrowse(browse);
     showRoot();
     location.hash = "#library";
     await scan();
@@ -703,17 +978,10 @@ async function chooseFolder() {
 
 els.pick.addEventListener("click", chooseFolder);
 els.rescan.addEventListener("click", scan);
-document.addEventListener("keydown", (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "o") {
-    e.preventDefault();
-    chooseFolder();
-  }
-});
-
 // Re-run the current view so edits and renames show up.
 async function refresh() {
-  const done = [loadArtists(), loadTree()];
-  if (folder != null) done.push(openFolder(folder));
+  const done = [loadArtists(), loadTree(), loadIssues()];
+  if (side) done.push(openSide(side));
   else if (searching) done.push(runSearch(els.query.value.trim()));
   else if (browse !== "artists") done.push(showBrowse());
   else if (artist != null) {
@@ -723,6 +991,12 @@ async function refresh() {
     if (album != null) done.push(restoreAlbumView());
   }
   await Promise.all(done);
+}
+
+// After files changed: reload the lists, and the tag panel unless it holds unsaved edits.
+async function afterWrite() {
+  await refresh();
+  if (!dirty.size && !coverChange) await loadPanel(true);
 }
 
 for (const b of document.querySelectorAll("[data-close]")) {
@@ -755,7 +1029,8 @@ try {
 let panelSeq = 0;
 let asking = false;
 
-const samePaths = (a, b) => a.length === b.length && a.every((p, i) => p === b[i]);
+// Order doesn't count: sorting the list must not look like a new selection.
+const samePaths = (a, b) => a.length === b.length && new Set([...a, ...b]).size === a.length;
 
 // Shared value, or "Mixed" when tracks differ. Only touched fields are ever written.
 function fill(input, values) {
@@ -903,11 +1178,15 @@ async function loadPanel(force = false) {
     asking = true;
     const drop = await window.__TAURI__.dialog.ask("Discard unsaved tag changes?", { kind: "warning" });
     asking = false;
-    // Go back to the edited tracks if they are still on screen.
-    if (!drop && editPaths.every((p) => shown.some((t) => t.path === p))) {
-      selected.clear();
-      for (const p of editPaths) selected.add(p);
-      return syncSelection();
+    if (!drop) {
+      // Go back to the edited tracks, or keep the panel on them when the list no longer has them.
+      if (editPaths.every((p) => shown.some((t) => t.path === p))) {
+        selected.clear();
+        for (const p of editPaths) selected.add(p);
+        return syncSelection();
+      }
+      els.editCount.textContent = `${plural(editPaths.length, "track")}, not in this list`;
+      return;
     }
   }
   const sel = shown.filter((t) => selected.has(t.path));
@@ -923,7 +1202,7 @@ async function loadPanel(force = false) {
   els.editForm.hidden = sel.length === 0;
   els.tagBar.hidden = els.editForm.hidden;
   const one = sel.length === 1 ? sel[0].path : "";
-  els.fileInfo.hidden = true;
+  els.infoBox.hidden = true;
   if (!sel.length) return;
   els.editCount.textContent = `${sel.length} ${sel.length === 1 ? "track" : "tracks"}`;
   els.coverName.textContent = "";
@@ -966,7 +1245,7 @@ function renderInfo(path, i) {
       return d;
     }),
   );
-  els.fileInfo.hidden = false;
+  els.infoBox.hidden = false;
 }
 
 function addField(name) {
@@ -1090,12 +1369,12 @@ els.editForm.addEventListener("submit", async (e) => {
   clearError(els.editError);
   let ok = true;
   if (dirty.size) {
-    ok = (await call("write_tags", { paths: editPaths, edits }, els.editError)) !== undefined;
+    ok = (await saveTags(editPaths.map((path) => ({ path, edits })), els.editError))?.length === 0;
   }
   if (ok && coverChange) {
     const n = await call("set_cover", { paths: editPaths, imagePath: coverChange.path ?? null, wholeAlbum: coverWhole }, els.editError);
     ok = n !== undefined;
-    if (ok) els.status.textContent = `Cover ${coverChange.path ? "set on" : "removed from"} ${plural(n, "track")}`;
+    if (ok) say(`Cover ${coverChange.path ? "set on" : "removed from"} ${plural(n, "track")}.`, dirty.size > 0);
   }
   if (!ok) return (els.editSave.disabled = false);
   dirty.clear();
@@ -1158,7 +1437,7 @@ els.gridToggle.addEventListener("click", () => {
   els.gridToggle.setAttribute("aria-pressed", String(gridOn));
   els.gridToggle.textContent = gridOn ? "Table ✓" : "Table";
   els.panes.classList.toggle("wide", gridOn);
-  els.tracks.hidden = gridOn;
+  els.tracks.hidden = els.cols.hidden = gridOn;
   els.grid.hidden = els.gridActions.hidden = !gridOn;
   if (gridOn) renderGrid();
 });
@@ -1168,20 +1447,21 @@ els.gridRevert.addEventListener("click", () => {
   renderGrid();
 });
 
-// One write per track; a failed track keeps its edits so nothing typed is lost.
+// A failed track keeps its edits so nothing typed is lost.
 els.gridSave.addEventListener("click", async () => {
   els.gridSave.disabled = true;
   clearError();
-  const errors = [];
-  for (const [path, edits] of [...gridEdits]) {
-    try {
-      await invoke("write_tags", { paths: [path], edits });
-      gridEdits.delete(path);
-    } catch (err) {
-      errors.push(`${path}: ${err}`);
-    }
+  const items = [...gridEdits].map(([path, edits]) => ({ path, edits: { ...edits } }));
+  const failed = await saveTags(items);
+  if (!failed) return gridCount();
+  const keep = new Set(failed.map((f) => f.path));
+  for (const { path, edits } of items) {
+    const open = gridEdits.get(path);
+    if (keep.has(path) || !open) continue;
+    // Anything typed while saving is still open.
+    for (const f in edits) if (open[f] === edits[f]) delete open[f];
+    if (!Object.keys(open).length) gridEdits.delete(path);
   }
-  if (errors.length) showError(errors.join("\n"));
   await refresh();
   gridCount();
 });
@@ -1236,7 +1516,7 @@ async function addToPlaylist(name, paths, isNew = false, out = els.error) {
   const ok = (await call("save_playlist", { name, paths: [...entries.map((x) => x.path), ...add] }, out)) !== undefined;
   if (!ok) return false;
   const msg = add.length ? `Added ${plural(add.length, "track")} to ${name}` : `Already in ${name}`;
-  els.status.textContent = msg;
+  say(msg);
   els.plStatus.textContent = msg;
   if (plName === name && !plDirty) {
     plName = null;
@@ -1262,6 +1542,35 @@ els.sendForm.addEventListener("submit", async (e) => {
   els.sendOk.disabled = false;
   if (ok) els.sendDlg.close();
 });
+
+// Ways to fix the tags of whatever is picked. Shared by the bar and the right-click menus.
+const tagActions = () => [
+  { text: "Match album online…", enabled: scope === "tracks" || (scope === "albums" && picked.albums.size === 1), action: openMatch },
+  { text: "Tags from file names…", action: openFill },
+  { text: "Number tracks in this order", enabled: scope === "tracks" && selected.size > 1, action: numberTracks },
+  { item: "Separator" },
+  { text: "Rename files from tags…", action: openRename },
+];
+const editTags = () => {
+  setPanel(true);
+  els.editForm.elements.title.focus();
+};
+els.fixOpen.addEventListener("click", () => popMenu(tagActions()));
+
+async function numberTracks() {
+  const paths = await scopePaths();
+  clearError();
+  if (paths && (await saveTags(paths.map((path, i) => ({ path, edits: { track_no: String(i + 1) } }))))) await afterWrite();
+}
+
+// Play what is picked. One track plays on through the list it sits in.
+async function playPicked() {
+  if (scope === "tracks" && selected.size === 1) return playFrom(shown, shown.findIndex((t) => selected.has(t.path)));
+  const paths = await scopePaths();
+  const tracks = paths && (await call("lookup_tracks", { paths }));
+  if (tracks) playFrom(tracks.filter(Boolean), 0);
+}
+els.barPlay.addEventListener("click", playPicked);
 
 async function playlistSubmenu(paths, exclude = null) {
   const names = ((await call("list_playlists")) ?? []).filter((n) => n !== exclude);
@@ -1295,13 +1604,12 @@ async function trackMenu(e) {
   syncSelection();
   const paths = shown.filter((t) => selected.has(t.path)).map((t) => t.path);
   const n = paths.length;
-  const first = li ? shown[Number(li.dataset.i)] : shown.find((t) => selected.has(t.path));
   popMenu([
-    { text: n > 1 ? "Play first" : "Play", action: () => play(first) },
+    { text: n > 1 ? `Play ${n} tracks` : "Play", action: playPicked },
     await playlistSubmenu(paths),
     { item: "Separator" },
-    { text: n > 1 ? `Edit tags of ${n} tracks` : "Edit tags", action: () => els.editForm.elements.title.focus() },
-    { text: n > 1 ? `Rename ${n} files…` : "Rename file…", enabled: !els.renameOpen.disabled, action: () => els.renameOpen.click() },
+    { text: n > 1 ? `Edit tags of ${n} tracks` : "Edit tags", action: editTags },
+    ...tagActions(),
   ]);
 }
 els.tracks.addEventListener("contextmenu", trackMenu);
@@ -1319,7 +1627,7 @@ for (const [list, kind] of [[els.artists, "artists"], [els.albums, "albums"]]) {
     if (!picked[kind].has(b.dataset.name)) picked[kind] = new Set([b.dataset.name]);
     markRows();
     const paths = await scopePaths();
-    if (paths) popMenu([await playlistSubmenu(paths)]);
+    if (paths) popMenu([{ text: "Play", action: playPicked }, await playlistSubmenu(paths), { item: "Separator" }, ...tagActions()]);
   });
 }
 
@@ -1355,15 +1663,15 @@ async function previewRename() {
   els.renameApply.disabled = rows.every((r) => r.from === r.to);
 }
 
-els.renameOpen.addEventListener("click", () => {
-  renamePaths = shown.filter((t) => selected.has(t.path)).map((t) => t.path);
+async function openRename() {
+  renamePaths = (await scopePaths()) ?? [];
   if (!renamePaths.length) return;
   if (!els.renamePattern.value) els.renamePattern.value = DEFAULT_PATTERN;
   els.renameRows.replaceChildren();
   els.renameApply.disabled = true;
   els.renameDlg.showModal();
   previewRename();
-});
+}
 
 els.renamePattern.addEventListener("input", () => {
   els.renameApply.disabled = true;
@@ -1384,14 +1692,109 @@ els.renameForm.addEventListener("submit", async (e) => {
   try {
     await invoke("apply_rename", { paths: renamePaths, pattern });
   } catch (err) {
-    // Some files may have moved: reload, then preview what is left.
+    // Some files may have moved: reload, then preview the ones still at their old path.
     await refresh();
-    renamePaths = shown.filter((t) => selected.has(t.path)).map((t) => t.path);
+    const left = await call("lookup_tracks", { paths: renamePaths }, els.renameError);
+    if (left) renamePaths = renamePaths.filter((_, i) => left[i]);
     await previewRename();
     return showError(`apply_rename: ${err}`, els.renameError);
   }
   await refresh();
   els.renameDlg.close();
+});
+
+// Tags from file names, for files that came without any. Most specific pattern first.
+const NAME_PATTERNS = [
+  ["Artist / Album / 01 - Title", "%{artist}/%{album}/%{track} - %{title}"],
+  ["Artist / Album / 01. Title", "%{artist}/%{album}/%{track}. %{title}"],
+  ["Artist / Album / 01 Title", "%{artist}/%{album}/%{track} %{title}"],
+  ["01 - Artist - Title", "%{track} - %{artist} - %{title}"],
+  ["01 - Title", "%{track} - %{title}"],
+  ["01. Title", "%{track}. %{title}"],
+  ["01 Title", "%{track} %{title}"],
+  ["Artist - Title", "%{artist} - %{title}"],
+  ["Artist / Album / Title", "%{artist}/%{album}/%{title}"],
+];
+els.fillPreset.replaceChildren(
+  ...NAME_PATTERNS.map(([text, pattern]) => {
+    const o = el("option", "", text);
+    o.value = pattern;
+    return o;
+  }),
+  Object.assign(el("option", "", "Something else"), { value: "" }),
+);
+
+const UNKNOWN = /^\s*(unknown( artist| album)?)?\s*$/i;
+const stem = (p) => baseName(p).replace(/\.[^.]*$/, "");
+// A title equal to the file name is the scanner's stand-in for a missing one.
+const isEmptyTag = (t, f) => UNKNOWN.test(String(t[f] ?? "")) || (f === "title" && t.title === stem(t.path));
+
+let fillTracks = [];
+let fillItems = [];
+let fillSeq = 0;
+let fillTimer;
+
+async function previewFill() {
+  const id = ++fillSeq;
+  clearError(els.fillError);
+  els.fillApply.disabled = true;
+  const pattern = els.fillPattern.value;
+  els.fillPreset.value = NAME_PATTERNS.some(([, p]) => p === pattern) ? pattern : "";
+  const found = await call("tags_from_names", { paths: fillTracks.map((t) => t.path), pattern }, els.fillError);
+  if (id !== fillSeq) return;
+  fillItems = [];
+  els.fillRows.replaceChildren(
+    ...(found ?? []).map(({ path, edits }, i) => {
+      const t = fillTracks[i];
+      const keep = FIELDS.filter((f) => edits?.[f] != null && (!els.fillEmpty.checked || isEmptyTag(t, f)) && edits[f] !== String(t[f] ?? ""));
+      if (keep.length) fillItems.push({ path, edits: Object.fromEntries(keep.map((f) => [f, edits[f]])) });
+      const tr = el("tr", keep.length ? "" : "same");
+      const text = keep.map((f) => `${LABELS[f]}: ${edits[f]}`).join(" · ");
+      tr.append(el("td", "", rel(path)), el("td", "", text || (edits ? "Nothing to fill" : "Name doesn't fit")));
+      return tr;
+    }),
+  );
+  els.fillApply.disabled = !fillItems.length;
+  els.fillApply.textContent = fillItems.length ? `Save tags on ${plural(fillItems.length, "track")}` : "Save tags";
+}
+
+async function openFill() {
+  const paths = await scopePaths();
+  const tracks = paths && (await call("lookup_tracks", { paths }));
+  fillTracks = (tracks ?? []).filter(Boolean);
+  if (!fillTracks.length) return;
+  // Start with the pattern that fits the most files.
+  const fits = await Promise.all(
+    NAME_PATTERNS.map(async ([, pattern]) => ((await call("tags_from_names", { paths, pattern })) ?? []).filter((x) => x.edits).length),
+  );
+  els.fillPattern.value = NAME_PATTERNS[fits.indexOf(Math.max(...fits))][1];
+  els.fillEmpty.checked = true;
+  els.fillRows.replaceChildren();
+  els.fillDlg.showModal();
+  previewFill();
+}
+
+els.fillPreset.addEventListener("change", () => {
+  if (!els.fillPreset.value) return els.fillPattern.focus();
+  els.fillPattern.value = els.fillPreset.value;
+  previewFill();
+});
+els.fillEmpty.addEventListener("change", previewFill);
+els.fillPattern.addEventListener("input", () => {
+  els.fillApply.disabled = true;
+  clearTimeout(fillTimer);
+  fillTimer = setTimeout(previewFill, 250);
+});
+els.fillPattern.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") e.preventDefault();
+});
+els.fillForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  els.fillApply.disabled = true;
+  const failed = await saveTags(fillItems, els.fillError);
+  if (!failed) return (els.fillApply.disabled = false);
+  await afterWrite();
+  if (!failed.length) els.fillDlg.close();
 });
 
 // Match an album to MusicBrainz. Nothing is written until Apply, and Apply waits for the diff.
@@ -1401,22 +1804,12 @@ let matchBusy = false;
 let matchSeq = 0;
 let matchRows = [];
 
-const dirOf = (p) => p.slice(0, Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")));
-
-// Album folder for cover.jpg: the shared dir, or the parent when tracks sit in disc subfolders.
-// Anything messier falls back to the first track's dir, never a broader one.
-function coverDir(paths) {
-  const dirs = [...new Set(paths.map(dirOf))];
-  if (dirs.length === 1) return dirs[0];
-  const parents = new Set(dirs.map(dirOf));
-  return parents.size === 1 && !parents.has("") ? [...parents][0] : dirs[0];
-}
 const base = (p) => p.slice(Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")) + 1);
 
 function setMatchBusy(on) {
   matchBusy = on;
   els.matchCancel.disabled = on;
-  els.matchCover.disabled = on;
+  els.matchCover.disabled = els.matchSearch.disabled = on;
   for (const b of els.matchList.querySelectorAll("button")) b.disabled = on;
   els.matchApply.disabled = on || !matchRows.length;
 }
@@ -1435,24 +1828,54 @@ function resetMatch() {
   setMatchBusy(false);
 }
 
-els.matchOpen.addEventListener("click", async () => {
-  if (matchBusy || artist == null || album == null) return;
+// The picked tracks. When they all belong to one known album, the whole album is matched, since
+// a release only fits a complete set.
+async function openMatch() {
+  if (matchBusy) return;
+  const paths = await scopePaths();
+  const found = paths && (await call("lookup_tracks", { paths }));
+  if (!found?.length) return;
+  matchTracks = found.filter(Boolean);
+  const same = (get) => {
+    const all = new Set(matchTracks.map(get));
+    const v = all.size === 1 ? ([...all][0] ?? "") : "";
+    return UNKNOWN.test(v) ? "" : v;
+  };
+  const by = same((t) => t.album_artist || t.artist);
+  const name = same((t) => t.album);
+  if (by && name) matchTracks = (await call("list_tracks", { artist: by, album: name })) ?? matchTracks;
+  // Without track numbers the backend pairs by position, so use file order, not the list's sorting.
+  if (matchTracks.some((t) => t.track_no == null)) matchTracks.sort(byPath);
   resetMatch();
+  els.matchArtist.value = by;
+  els.matchAlbum.value = name;
   els.matchDlg.showModal();
+  if (name) return searchMatch();
+  els.matchStatus.textContent = `Type the album these ${plural(matchTracks.length, "track")} belong to, then search.`;
+  (by ? els.matchAlbum : els.matchArtist).focus();
+}
+
+els.matchForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (!matchBusy) searchMatch();
+});
+
+async function searchMatch() {
+  resetMatch();
   const id = matchSeq;
   setMatchBusy(true);
   els.matchStatus.textContent = "Searching MusicBrainz...";
-  const [list, cands] = await Promise.all([
-    call("list_tracks", { artist, album }, els.matchError),
-    call("match_album", { artist, album }, els.matchError),
-  ]);
+  const cands = await call(
+    "match_album",
+    { paths: matchTracks.map((t) => t.path), artist: els.matchArtist.value, album: els.matchAlbum.value },
+    els.matchError,
+  );
   if (id !== matchSeq) return;
   setMatchBusy(false);
   els.matchStatus.textContent = "";
-  if (!list || !cands) return;
-  matchTracks = list;
+  if (!cands) return;
   if (!cands.length) return void (els.matchStatus.textContent = "No matches");
-  els.matchStatus.textContent = "Pick the release that matches this album.";
+  els.matchStatus.textContent = `Pick the release that matches these ${plural(matchTracks.length, "track")}.`;
   els.matchList.replaceChildren(
     ...cands.map((c) => {
       const text = el("span", "grow");
@@ -1462,7 +1885,7 @@ els.matchOpen.addEventListener("click", async () => {
       return li;
     }),
   );
-});
+}
 
 async function pickRelease(mbid, li) {
   if (matchBusy) return;
@@ -1473,7 +1896,7 @@ async function pickRelease(mbid, li) {
   els.matchDiff.hidden = els.matchCoverRow.hidden = els.matchNote.hidden = true;
   clearError(els.matchError);
   setMatchBusy(true);
-  const proposed = await call("release_tags", { artist, album, releaseMbid: mbid }, els.matchError);
+  const proposed = await call("release_tags", { paths: matchTracks.map((t) => t.path), releaseMbid: mbid }, els.matchError);
   if (id !== matchSeq) return;
   const rows = proposed && (await buildDiff(proposed));
   if (id !== matchSeq) return;
@@ -1513,15 +1936,24 @@ function renderDiff(rows) {
     th.scope = "col";
     head.append(th);
   }
-  table.append(el("thead")).firstChild.append(head);
+  const thead = el("thead");
+  thead.append(head);
+  table.append(thead);
   const body = el("tbody");
   for (const r of rows) {
-    for (const d of r.diffs) {
-      const tr = el("tr", d.changed ? "" : "same");
-      const cls = d.changed ? "changed" : "";
-      tr.append(el("td", "", base(r.path)), el("td", "", d.field), el("td", cls, d.old ?? ""), el("td", cls, d.new ?? ""));
-      body.append(tr);
-    }
+    r.diffs
+      .filter((d) => d.changed)
+      .forEach((d, i) => {
+        const tr = el("tr");
+        tr.append(el("td", "", i ? "" : base(r.path)), el("td", "", LABELS[d.field]), el("td", "meta", d.old ?? ""), el("td", "changed", d.new ?? ""));
+        body.append(tr);
+      });
+  }
+  if (!body.children.length) {
+    const td = el("td", "", "The tags already match this release.");
+    td.colSpan = 4;
+    body.append(el("tr"));
+    body.firstChild.append(td);
   }
   table.append(body);
   els.matchDiff.replaceChildren(table);
@@ -1534,25 +1966,19 @@ els.matchApply.addEventListener("click", async () => {
   setMatchBusy(true);
   clearError(els.matchError);
   els.matchNote.hidden = true;
-  let ok = true;
-  let written = 0;
-  const changing = matchRows.filter((r) => r.diffs.some((d) => d.changed));
-  for (const r of changing) {
-    const edits = {};
-    for (const d of r.diffs) if (d.changed) edits[d.field] = d.new ?? "";
-    ok = (await call("write_tags", { paths: [r.path], edits }, els.matchError)) !== undefined;
-    if (!ok) break;
-    written++;
-  }
+  const items = matchRows
+    .filter((r) => r.diffs.some((d) => d.changed))
+    .map((r) => ({ path: r.path, edits: Object.fromEntries(r.diffs.filter((d) => d.changed).map((d) => [d.field, d.new ?? ""])) }));
+  const failed = items.length ? await saveTags(items, els.matchError) : [];
+  const ok = failed?.length === 0;
   let note = "";
-  // write_tags runs per track (each has its own values), so a failure can leave earlier ones written.
-  if (!ok) note = `Tag write stopped: ${written} of ${changing.length} tracks were written. Reselect the album to see what changed.`;
+  if (failed?.length) note = `${plural(failed.length, "track")} of ${items.length} could not be written.`;
   if (ok && els.matchCover.checked) {
     const paths = matchTracks.map((t) => t.path);
     // Tags are written by now: any cover failure is a note, never a failed apply.
     let image;
     try {
-      image = await invoke("fetch_cover", { releaseMbid: matchMbid, destDir: coverDir(paths) });
+      image = await invoke("fetch_cover", { releaseMbid: matchMbid, paths });
     } catch (err) {
       note = `Tags written. Cover skipped: ${err}`;
     }
@@ -1565,13 +1991,14 @@ els.matchApply.addEventListener("click", async () => {
     }
   }
   // Files may have changed even when a step failed.
-  await refresh();
+  await afterWrite();
   if (ok && !note) return els.matchDlg.close();
   // Stale diff: hide it, and reload the tracks so picking a release again diffs against disk.
   matchRows = [];
   els.matchDiff.replaceChildren();
   els.matchDiff.hidden = els.matchCoverRow.hidden = true;
-  matchTracks = (await call("list_tracks", { artist, album }, els.matchError)) ?? matchTracks;
+  const now = await call("lookup_tracks", { paths: matchTracks.map((t) => t.path) }, els.matchError);
+  if (now) matchTracks = now.filter(Boolean);
   if (note) {
     els.matchNote.textContent = note;
     els.matchNote.hidden = false;
@@ -1646,6 +2073,7 @@ function plRender() {
   }
   plSync();
   plCount();
+  markPlaying();
 }
 
 function plMark(name) {
@@ -1793,6 +2221,9 @@ els.plEntries.addEventListener("keydown", (e) => {
     plAnchor = j;
     plSync();
     els.plEntries.querySelector(`tr[data-i="${j}"]`)?.focus();
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    plPlay(i);
   } else if (e.key === "Delete" || e.key === "Backspace") {
     e.preventDefault();
     els.plRemove.click();
@@ -1826,6 +2257,12 @@ els.plEntries.addEventListener("dragend", () => {
   for (const r of els.plEntries.querySelectorAll(".drop-before")) r.classList.remove("drop-before");
 });
 
+// Missing songs are left out of the queue.
+function plPlay(i) {
+  const list = plEntries.map((e) => e.track).filter(Boolean);
+  playFrom(list, list.indexOf(plEntries[i].track));
+}
+
 async function plMenu(e) {
   const tr = e.target.closest("tr[data-i]");
   if (!tr && !plSel.size) return;
@@ -1839,7 +2276,7 @@ async function plMenu(e) {
   const picks = [...plSel].sort((a, b) => a - b).map((k) => plEntries[k]);
   const n = picks.length;
   popMenu([
-    { text: "Play", enabled: Boolean(plEntries[i].track), action: () => play(plEntries[i].track) },
+    { text: "Play", enabled: Boolean(plEntries[i].track), action: () => plPlay(i) },
     await playlistSubmenu(picks.map((x) => x.path), plName),
     { item: "Separator" },
     { text: n > 1 ? `Remove ${n} from playlist` : "Remove from playlist", action: () => els.plRemove.click() },
@@ -1850,7 +2287,7 @@ const plArea = els.plTable.closest(".pl-tracks");
 plArea.addEventListener("contextmenu", plMenu);
 plArea.addEventListener("dblclick", (e) => {
   const tr = e.target.closest("tr[data-i]");
-  if (tr) play(plEntries[Number(tr.dataset.i)].track);
+  if (tr) plPlay(Number(tr.dataset.i));
   else plMenu(e);
 });
 
@@ -1951,9 +2388,10 @@ document.addEventListener("contextmenu", (e) => {
 });
 
 // Sidebar sections remember whether they are folded; storage can be blocked, so default open.
-for (const d of [els.plSide, els.libSide]) {
+for (const d of [els.plSide, els.fixSide, els.libSide, els.infoBox]) {
   try {
-    if (localStorage.getItem(`fold:${d.id}`) === "1") d.open = false;
+    const saved = localStorage.getItem(`fold:${d.id}`);
+    if (saved) d.open = saved === "0";
   } catch {}
   d.addEventListener("toggle", () => {
     try {
@@ -2007,21 +2445,47 @@ for (const bar of els.panes.querySelectorAll(".split")) {
   });
 }
 
-// Tag panel position, remembered per machine; storage can be blocked, so default to right.
+// Tag panel: on or off, and its side. Both are remembered per machine; storage can be blocked,
+// so default to on, at the right. A narrow window puts it on top, where the lists keep their width.
+let dock = "right";
+let panelOn = true;
+const narrow = matchMedia("(max-width: 1240px)");
+function showDock() {
+  document.body.dataset.dock = !panelOn ? "off" : narrow.matches ? "top" : dock;
+  els.panelToggle.setAttribute("aria-expanded", String(panelOn));
+  els.dockMenu.hidden = narrow.matches;
+}
 function setDock(side) {
-  document.body.dataset.dock = side;
-  for (const b of document.querySelectorAll("[data-dock]")) {
-    if (b.tagName === "BUTTON") b.setAttribute("aria-pressed", String(b.dataset.dock === side));
-  }
+  dock = side;
+  showDock();
   try {
     localStorage.setItem("dock", side);
   } catch {}
 }
-for (const b of document.querySelectorAll("button[data-dock]")) b.addEventListener("click", () => setDock(b.dataset.dock));
+function setPanel(on) {
+  panelOn = on;
+  showDock();
+  try {
+    localStorage.setItem("panel", on ? "1" : "0");
+  } catch {}
+}
+els.panelToggle.addEventListener("click", () => setPanel(!panelOn));
+els.dockMenu.addEventListener("click", () =>
+  popMenu(
+    [["Left", "left"], ["Top", "top"], ["Right", "right"]].map(([text, side]) => ({
+      text,
+      checked: dock === side,
+      action: () => setDock(side),
+    })),
+  ),
+);
+narrow.addEventListener("change", showDock);
 try {
   const saved = localStorage.getItem("dock");
-  if (["left", "top", "right"].includes(saved)) setDock(saved);
+  if (["left", "top", "right"].includes(saved)) dock = saved;
+  panelOn = localStorage.getItem("panel") !== "0";
 } catch {}
+showDock();
 
 // Hash routing: #playlists and #sync show their views, anything else the library.
 function route() {
@@ -2257,6 +2721,123 @@ els.devConfirm.addEventListener("click", () => {
   if (!plan || plan !== shownPlan) return;
   return devApply(true);
 });
+// The menu bar, and the shortcut list drawn from the same table. An item: [text, keys, what it does].
+const pickedOnly = (run) => () => (els.libraryView.hidden || !picks() ? say("Pick some tracks first.") : run());
+const tracksOnly = (run) => () => (scope === "tracks" ? run() : say("Pick single tracks for this."));
+const inLibrary = (run) => () => {
+  if (els.libraryView.hidden) {
+    location.hash = "#library";
+    route();
+  }
+  return run();
+};
+const MENUS = [
+  ["File", [
+    ["Choose Music Folder…", "CmdOrCtrl+O", chooseFolder],
+    ["Rescan Library", "CmdOrCtrl+R", () => root && !els.rescan.disabled && scan()],
+    null,
+    ["New Playlist", "CmdOrCtrl+N", () => els.plNew.click()],
+    ["Save", "CmdOrCtrl+S", save],
+  ]],
+  ["Edit", [
+    { item: "Undo" }, { item: "Redo" }, null,
+    { item: "Cut" }, { item: "Copy" }, { item: "Paste" },
+    ["Select All", "CmdOrCtrl+A", selectAll],
+    null,
+    ["Undo Last Tag Save", "CmdOrCtrl+Alt+Z", inLibrary(undoTags)],
+    ["Find", "CmdOrCtrl+F", inLibrary(() => els.query.select())],
+  ]],
+  ["View", [
+    ["Artists", "CmdOrCtrl+1", inLibrary(() => setBrowse("artists"))],
+    ["Albums", "CmdOrCtrl+2", inLibrary(() => setBrowse("albums"))],
+    ["Tracks", "CmdOrCtrl+3", inLibrary(() => setBrowse("tracks"))],
+    ["Sync", "CmdOrCtrl+4", () => (location.hash = "#sync")],
+    null,
+    ["Edit Tags in a Table", "CmdOrCtrl+T", inLibrary(() => els.gridToggle.click())],
+    ["Show or Hide Tag Panel", "CmdOrCtrl+I", inLibrary(() => setPanel(!panelOn))],
+  ]],
+  ["Tags", [
+    ["Edit Tags", "CmdOrCtrl+E", pickedOnly(tracksOnly(editTags))],
+    ["Match Album Online…", "CmdOrCtrl+Shift+M", pickedOnly(openMatch)],
+    ["Tags from File Names…", "CmdOrCtrl+Shift+F", pickedOnly(openFill)],
+    ["Number Tracks in This Order", "", pickedOnly(tracksOnly(numberTracks))],
+    ["Rename Files from Tags…", "CmdOrCtrl+Shift+R", pickedOnly(openRename)],
+    null,
+    ["Add to Playlist…", "CmdOrCtrl+Shift+P", pickedOnly(() => els.sendOpen.click())],
+  ]],
+  ["Playback", [
+    ["Play or Pause", "CmdOrCtrl+P", () => els.playBtn.click()],
+    ["Next Track", "CmdOrCtrl+Alt+Right", () => skip(1)],
+    ["Previous Track", "CmdOrCtrl+Alt+Left", () => skip(-1)],
+  ]],
+];
+
+function save() {
+  if (!els.plView.hidden) return els.plSave.click();
+  if (els.libraryView.hidden) return;
+  if (gridOn && gridEdits.size) return els.gridSave.click();
+  if (!els.editSave.disabled) els.editForm.requestSubmit();
+}
+
+function selectAll() {
+  const box = document.activeElement;
+  if (box?.matches("textarea, input:not([type=checkbox], [type=range])")) return box.select();
+  if (!els.plView.hidden) {
+    plSel = new Set(plEntries.keys());
+    return plSync();
+  }
+  if (els.libraryView.hidden || gridOn || !shown.length) return;
+  scope = "tracks";
+  selectRange(0, shown.length - 1);
+  syncSelection();
+}
+
+function showKeys() {
+  const key = (k) => k.split("+").map((x) => ({ CmdOrCtrl: "⌘", Shift: "⇧", Alt: "⌥", Right: "→", Left: "←" })[x] ?? x).join(" ");
+  const lists = [
+    ...MENUS.map(([title, items]) => [title, items.filter((i) => Array.isArray(i) && i[1]).map(([text, k]) => [text, key(k)])]),
+    ["In a list", [
+      ["Play", "Return"], ["Play or pause", "Space"], ["Pick more", "⌘ click"], ["Pick a range", "⇧ click"],
+      ["Move a playlist song", "⌥ ↑ ↓"], ["Remove from playlist", "Delete"], ["Back to all albums", "Esc"],
+    ]],
+  ];
+  $("#keys").replaceChildren(
+    ...lists.map(([title, items]) => {
+      const box = el("section");
+      const dl = el("dl");
+      for (const [text, k] of items) {
+        const line = el("div");
+        line.append(el("dt", "", text), el("dd", "", k));
+        dl.append(line);
+      }
+      box.append(el("h3", "", title), dl);
+      return box;
+    }),
+  );
+  $("#keys-dlg").showModal();
+}
+
+async function buildMenuBar() {
+  // A dialog is waiting for an answer: only Select All still makes sense.
+  const guard = (run) => () => (run !== selectAll && document.querySelector("dialog[open]") ? undefined : run());
+  const line = (i) => {
+    if (!i) return { item: "Separator" };
+    if (!Array.isArray(i)) return i;
+    const [text, accelerator, run] = i;
+    return { text, ...(accelerator && { accelerator }), action: guard(run) };
+  };
+  const menu = await Menu.new({
+    items: [
+      { text: "Crate", items: ["About", null, "Services", null, "Hide", "HideOthers", "ShowAll", null, "Quit"].map((i) => ({ item: i === "About" ? { About: null } : (i ?? "Separator") })) },
+      ...MENUS.map(([text, items]) => ({ text, items: items.map(line) })),
+      { text: "Window", items: ["Minimize", "Maximize", "Fullscreen", "Separator", "CloseWindow"].map((item) => ({ item })) },
+      { text: "Help", items: [{ text: "Keyboard Shortcuts", accelerator: "CmdOrCtrl+/", action: guard(showKeys) }] },
+    ],
+  });
+  await menu.setAsAppMenu();
+}
+buildMenuBar().catch((err) => showError(`menu: ${err}`));
+
 window.addEventListener("hashchange", route);
 route();
 
@@ -2264,6 +2845,7 @@ route();
   root = (await call("get_root")) || "";
   showRoot();
   loadTree();
+  loadIssues();
   plLoadList();
   // The browse mode is remembered per machine; storage can be blocked, so default to artists.
   let saved = null;
@@ -2272,10 +2854,10 @@ route();
   } catch {}
   applyBrowse(["albums", "tracks"].includes(saved) ? saved : "artists");
   if (!root) {
-    els.status.textContent = "Choose the folder that holds your music.";
+    say("Choose the folder that holds your music.");
     return empty(els.artists, "No library yet");
   }
-  els.status.textContent = root;
+  say(root);
   await showBrowse();
   // Pick up files changed outside the app; unchanged files are skipped, so this is quick.
   await scan();

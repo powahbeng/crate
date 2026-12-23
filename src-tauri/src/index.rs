@@ -330,7 +330,8 @@ fn scan_inner(
                         album,
                         album_artist,
                         text(&ItemKey::Genre),
-                        text(&ItemKey::Year).as_deref().and_then(leading_int),
+                        // ID3v2 has no Year item; year() also looks at RecordingDate.
+                        tag.and_then(|t| t.year()).map(i64::from),
                         text(&ItemKey::TrackNumber).as_deref().and_then(leading_int),
                         text(&ItemKey::DiscNumber).as_deref().and_then(leading_int),
                         picture.is_some(),
@@ -493,6 +494,30 @@ mod tests {
             )
             .expect("count");
         assert_eq!(n, 0);
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn scan_reads_the_year_of_an_mp3() {
+        use lofty::config::WriteOptions;
+        let dir = temp_dir("year");
+        let mut bytes = Vec::new();
+        for _ in 0..5 {
+            bytes.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+            bytes.resize(bytes.len() + 413, 0);
+        }
+        let file = dir.join("a.mp3");
+        std::fs::write(&file, bytes).expect("write mp3");
+        let mut tag = lofty::id3::v2::Id3v2Tag::new();
+        tag.set_year(1999);
+        tag.save_to_path(&file, WriteOptions::default())
+            .expect("seed tag");
+        let db = test_db();
+        scan(&dir, &db, &dir.join("cache"), |_, _| {}).expect("scan");
+        let year: Option<i64> = db
+            .query_row("SELECT year FROM tracks", [], |r| r.get(0))
+            .expect("year");
+        assert_eq!(year, Some(1999));
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 

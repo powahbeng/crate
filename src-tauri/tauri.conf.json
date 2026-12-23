@@ -13,8 +13,8 @@
         "title": "Crate",
         "width": 1360,
         "height": 820,
-        "minWidth": 1280,
-        "minHeight": 680
+        "minWidth": 900,
+        "minHeight": 600
       }
     ],
     "security": {

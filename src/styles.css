@@ -157,8 +157,18 @@ input[type="search"] {
 
 button:disabled { opacity: 0.5; cursor: default; }
 
-#status { margin: 8px 0 0; min-height: 1.5em; overflow-wrap: anywhere; }
-#error { margin: 4px 0 0; color: #d33; }
+/* Under the panes: what is picked, what can be done with it, and the last result. Its height
+   never changes, so rows don't move under the pointer between two clicks. */
+.bar { display: flex; align-items: center; gap: 12px; height: 32px; margin-top: 8px; }
+.bar-count { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.bar .tools { flex: none; }
+.bar .tools[hidden], .side[hidden] { display: none; }
+.bar > button { flex: none; padding: 2px 10px; font-size: 12px; }
+#status { flex: 1; min-width: 0; margin: 0; font-size: 12px; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-pick.counted { display: flex; justify-content: space-between; gap: 8px; }
+.match-form { flex-direction: row !important; align-items: flex-end; }
+.match-form label { flex: 1; }
+#error { margin: 4px 0 0; color: #d33; white-space: pre-line; }
 
 .panes {
   flex: 1;
@@ -205,7 +215,29 @@ h2 { margin: 0; padding: 10px 12px; font-size: 13px; color: var(--muted); font-w
 .pick[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .pick[aria-pressed="true"] .name, .pick[aria-pressed="true"] > .grow:only-of-type { font-weight: 600; }
 
-.track { display: flex; align-items: center; gap: 10px; padding: 6px 8px; }
+/* Columns: number, title and time when narrow; the rest once the pane has room. */
+#tracks-pane { container-type: inline-size; }
+.track, .cols { display: grid; grid-template-columns: 2.5em minmax(0, 1fr) 3.5em; align-items: center; gap: 10px; padding: 6px 8px; }
+.cols { flex: none; margin: 0 6px; padding: 0 8px 4px; border-bottom: 1px solid var(--line); }
+.cols[hidden] { display: none; }
+/* Same gutter on both, so headers line up when scrollbars take space. */
+.cols, #tracks { scrollbar-gutter: stable; }
+.cols { overflow: hidden; }
+.far { display: none; }
+.end { text-align: right; }
+@container (min-width: 640px) {
+  .track, .cols { grid-template-columns: 2.5em minmax(0, 2fr) minmax(0, 1.3fr) minmax(0, 1.3fr) 3em minmax(0, 0.8fr) 4em 3.5em; }
+  .far { display: block; }
+  .near { display: none; }
+}
+[data-sort] { min-width: 0; padding: 2px 0; border: 0; color: var(--muted); font-size: 12px; font-weight: 600; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+[data-sort="track_no"]:not(th *), [data-sort].end { text-align: right; }
+[data-sort]:hover:not(:disabled) { background: none; box-shadow: none; color: var(--text); }
+[data-sort]:active:not(:disabled) { background: none; scale: 1; }
+[data-dir="up"], [data-dir="down"] { color: var(--accent); }
+[data-dir="up"]::after { content: " ↑"; }
+[data-dir="down"]::after { content: " ↓"; }
+.tools select { font: inherit; font-size: 12px; max-width: 11em; padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
 .no { min-width: 2.5em; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
 .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .pick > .grow:only-of-type, .row > .grow { overflow-wrap: anywhere; }
@@ -234,6 +266,9 @@ h2 { margin: 0; padding: 10px 12px; font-size: 13px; color: var(--muted); font-w
 .track:hover { background: color-mix(in srgb, var(--accent) 11%, transparent); }
 .track[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .track[aria-selected="true"] .name { font-weight: 600; }
+.track :is(.name, .meta) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#tracks-pane .head { flex-wrap: wrap; }
+#tracks-pane .head h2 { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .track:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 dialog {
@@ -320,7 +355,7 @@ dialog input::placeholder { font-style: italic; }
 .pl-add[open] { display: flex; flex-direction: column; max-height: 40vh; }
 .pl-add .find { margin: 0 12px 8px; }
 .side-trees { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-top: 16px; padding-top: 8px; border-top: 1px solid var(--line); overflow-y: auto; }
-.side { display: flex; flex-direction: column; min-height: 0; }
+.side { flex: none; display: flex; flex-direction: column; }
 .side + .side { margin-top: 8px; }
 /* Section headings match the nav links above: same size, icon and row height. */
 .side > summary {
@@ -390,8 +425,8 @@ main { grid-area: main; }
 #tags { grid-area: tags; min-width: 0; min-height: 0; overflow: hidden auto; background: var(--panel); border-left: 1px solid var(--line); }
 body[data-dock="left"] #tags { border-left: 0; border-right: 1px solid var(--line); }
 body[data-dock="top"] #tags { max-height: 38vh; border-left: 0; border-bottom: 1px solid var(--line); }
-body:not([data-view="library"]) #tags { display: none; }
-body:not([data-view="library"]) { grid-template-areas: "nav main" "bar bar"; grid-template-columns: 200px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+body:not([data-view="library"]) #tags, body[data-dock="off"] #tags, #dock-menu[hidden] { display: none; }
+body:not([data-view="library"]), body[data-dock="off"] { grid-template-areas: "nav main" "bar bar"; grid-template-columns: 200px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
 #tags .head { position: sticky; top: 0; z-index: 1; flex-wrap: wrap; row-gap: 4px; background: var(--panel); padding: 6px 16px 10px 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
 .tag-bar { flex-basis: 100%; display: flex; align-items: center; gap: 8px; padding-left: 12px; }
 .tag-bar[hidden] { display: none; }
@@ -413,6 +448,16 @@ body:not([data-view="library"]) { grid-template-areas: "nav main" "bar bar"; gri
 .panes[data-browse="albums"] > #artists-pane, .panes[data-browse="albums"] > .split[data-col="0"] { display: none; }
 .panes[data-browse="tracks"] { grid-template-columns: minmax(0, 1fr); }
 .panes[data-browse="tracks"] > :is(section:not(#tracks-pane), .split) { display: none; }
+/* The cover grid: the albums pane takes the full width. */
+.panes[data-browse="albums"][data-covers] { grid-template-columns: minmax(0, 1fr); }
+.panes[data-browse="albums"][data-covers] > :is(#tracks-pane, .split), .panes:is([data-covers], :not([data-browse="albums"])) #albums-back { display: none; }
+.panes[data-browse="albums"][data-covers] #albums { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); align-content: start; gap: 8px; }
+/* Skipped rendering leaves the list blank in WebKit when the grid turns into a list. */
+#albums .row { content-visibility: visible; }
+.panes[data-covers] #albums .empty { grid-column: 1 / -1; }
+.panes[data-browse="albums"][data-covers] #albums .pick { flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; }
+.panes[data-browse="albums"][data-covers] #albums .cover { width: 100%; height: auto; aspect-ratio: 1; border-radius: 6px; }
+.panes[data-browse="albums"][data-covers] #albums :is(.name, .meta) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dock button { padding: 1px 8px; font-size: 11px; border-color: var(--line); color: var(--muted); border-radius: 0; }
 .dock button:first-child { border-radius: 6px 0 0 6px; }
 .dock button:last-child { border-radius: 0 6px 6px 0; }
@@ -422,8 +467,8 @@ body:not([data-view="library"]) { grid-template-areas: "nav main" "bar bar"; gri
 #tags-hint { padding: 0 12px 12px; }
 body[data-dock="top"] #edit-form { display: grid; grid-template-columns: 260px 1fr; grid-auto-flow: dense; align-items: start; column-gap: 16px; }
 body[data-dock="top"] #edit-form[hidden] { display: none; }
-body[data-dock="top"] #edit-form > :not(.art, #file-info) { grid-column: 2; }
-body[data-dock="top"] #edit-form > .art, body[data-dock="top"] #file-info { grid-column: 1; }
+body[data-dock="top"] #edit-form > :not(.art, #info-box) { grid-column: 2; }
+body[data-dock="top"] #edit-form > .art, body[data-dock="top"] #info-box { grid-column: 1; }
 body[data-dock="top"] #edit-form .fields { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
 #edit-form { display: flex; flex-direction: column; gap: 20px; padding: 0 20px 24px; }
 #edit-form[hidden], #edit-form label[hidden] { display: none; }
@@ -454,7 +499,9 @@ body[data-dock="top"] #edit-form .fields { grid-template-columns: repeat(auto-fi
 #extra-fields:empty { display: none; }
 
 #edit-form .fields { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-#file-info[hidden], .actions[hidden], #send-new-row[hidden] { display: none; }
+#info-box[hidden], .actions[hidden], #send-new-row[hidden] { display: none; }
+.info-box > summary { padding: 6px 0; color: var(--muted); font-size: 12px; cursor: pointer; }
+.info-box > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .info { display: grid; gap: 4px; margin: 0; padding: 12px; font-size: 12px; background: var(--bg); border-radius: 8px; }
 .info div { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); gap: 8px; }
 .info dt { color: var(--muted); }
@@ -531,6 +578,13 @@ dialog select, .find {
 .icon-btn.play { width: 36px; height: 36px; background: var(--accent); color: var(--panel); }
 .icon-btn.play .icon { fill: currentColor; stroke: none; width: 16px; height: 16px; }
 .icon-btn.play:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 85%, black); }
+.icon-btn:disabled { opacity: 0.35; }
+#prev-btn .icon, #next-btn .icon { fill: currentColor; }
+#prev-btn { margin-right: -10px; }
+#next-btn { margin-left: -10px; }
+.playing .name { color: var(--accent); }
+.playing .no { font-size: 0; }
+.playing .no::after { content: "▶"; color: var(--accent); font-size: 11px; }
 .time { flex: none; min-width: 3.2em; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; text-align: center; }
 .seek { flex: 1; min-width: 0; accent-color: var(--accent); }
 .vol { flex: none; display: flex; align-items: center; gap: 4px; }
@@ -574,6 +628,21 @@ button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accen
 /* Track and disc sit side by side, so the short number boxes don't take a full row each. */
 body:not([data-dock="top"]) #edit-form .fields:not(#extra-fields) { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; }
 body:not([data-dock="top"]) #edit-form .fields:not(#extra-fields) > .field:not(:has([name="year"], [name="genre"], [name="track_no"], [name="disc_no"])) { grid-column: 1 / -1; }
+
+#panel-toggle { flex: none; border-radius: 6px; color: var(--muted); }
+#panel-toggle[aria-expanded="true"] { color: var(--accent); }
+
+/* Shortcut list */
+#keys-dlg { width: min(760px, 92vw); }
+.keys { columns: 2; column-gap: 32px; margin-bottom: 12px; font-size: 13px; }
+.keys section { break-inside: avoid; padding-bottom: 12px; }
+.keys h3 { margin: 0 0 4px; color: var(--muted); font-size: 12px; }
+.keys dl { margin: 0; }
+.keys dl div { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
+.keys dd { margin: 0; color: var(--muted); white-space: nowrap; }
+
+/* Only the view on screen shows its open row in the sidebar. */
+body:not([data-view="library"]) :is(#issues, #tree) [aria-pressed="true"], body:not([data-view="playlists"]) #pl-list [aria-pressed="true"] { background: none; font-weight: inherit; }
 
 /* Resize bars between the library panes. */
 .split { position: relative; cursor: col-resize; touch-action: none; }

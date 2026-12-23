@@ -4,7 +4,8 @@ use lofty::id3::v2::Id3v2Tag;
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::prelude::*;
 use lofty::read_from_path;
-use lofty::tag::{Tag, TagType};
+use lofty::tag::items::UNKNOWN_LANGUAGE;
+use lofty::tag::{ItemValue, Tag, TagItem, TagType};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -142,7 +143,13 @@ fn apply_edits(tag: &mut Tag, edits: &TagEdits, nums: &Numbers) {
         }
     }
     match nums.year {
-        Some(Some(n)) => tag.set_year(n),
+        Some(Some(n)) => {
+            // A file can have both; set_year then changes only the date, but the year is read first.
+            if tag.get(&ItemKey::Year).is_some() {
+                tag.insert_text(ItemKey::Year, n.to_string());
+            }
+            tag.set_year(n);
+        }
         Some(None) => tag.remove_year(),
         None => {}
     }
@@ -266,37 +273,260 @@ fn in_library(db: &Connection, path: &str) -> Result<(), String> {
         .ok_or_else(|| format!("{path}: not in library"))
 }
 
-fn write_all(
-    db: &Connection,
-    root: &Path,
-    paths: &[String],
-    edits: &TagEdits,
-) -> Result<(), String> {
+// One file and its edits, so a batch can give every track its own values.
+#[derive(Deserialize, Debug)]
+pub struct TagWrite {
+    path: String,
+    edits: TagEdits,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Failure {
+    path: String,
+    error: String,
+}
+
+// Old values by field name. A field can hold several values (two ARTIST tags), so keep them all.
+type Was = BTreeMap<String, Vec<OldValue>>;
+
+// Plain text, or a comment or lyrics frame with the language and description that ID3v2 needs.
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(untagged)]
+enum OldValue {
+    Text(String),
+    Frame(String, [u8; 3], String),
+}
+
+impl OldValue {
+    fn of(item: &TagItem) -> Option<Self> {
+        let text = item.value().text()?.to_owned();
+        let plain = item.description().is_empty() && *item.lang() == UNKNOWN_LANGUAGE;
+        Some(if plain {
+            Self::Text(text)
+        } else {
+            Self::Frame(text, *item.lang(), item.description().to_owned())
+        })
+    }
+
+    fn text(&self) -> &str {
+        match self {
+            Self::Text(t) | Self::Frame(t, ..) => t,
+        }
+    }
+
+    fn item(&self, key: ItemKey) -> TagItem {
+        let mut item = TagItem::new(key, ItemValue::Text(self.text().to_owned()));
+        if let Self::Frame(_, lang, description) = self {
+            item.set_lang(*lang);
+            item.set_description(description.clone());
+        }
+        item
+    }
+}
+
+const UNDO_STEPS: i64 = 20;
+
+fn undo_key(field: &str) -> Result<ItemKey, String> {
+    Ok(match field {
+        "title" => ItemKey::TrackTitle,
+        "artist" => ItemKey::TrackArtist,
+        "album_artist" => ItemKey::AlbumArtist,
+        "album" => ItemKey::AlbumTitle,
+        "genre" => ItemKey::Genre,
+        "track_no" => ItemKey::TrackNumber,
+        "disc_no" => ItemKey::DiscNumber,
+        "year" => ItemKey::Year,
+        "date" => ItemKey::RecordingDate,
+        extra => return extra_key(extra),
+    })
+}
+
+fn touched(edits: &TagEdits) -> Vec<&str> {
+    let mut out: Vec<&str> = [
+        ("title", &edits.title),
+        ("artist", &edits.artist),
+        ("album_artist", &edits.album_artist),
+        ("album", &edits.album),
+        ("genre", &edits.genre),
+        ("track_no", &edits.track_no),
+        ("disc_no", &edits.disc_no),
+        ("year", &edits.year),
+        // A year edit can land in either item, depending on the format.
+        ("date", &edits.year),
+    ]
+    .into_iter()
+    .filter(|(_, v)| v.is_some())
+    .map(|(f, _)| f)
+    .collect();
+    out.extend(edits.extra.keys().map(String::as_str));
+    out
+}
+
+// What the edited fields hold now, read from the file or sheet itself: library rows have
+// fallbacks (file name as title) that must not be written back as tags.
+fn values_now(path: &str, edits: &TagEdits) -> Result<Was, String> {
+    let fields = touched(edits);
+    if let Some((cue, n)) = crate::cue::split_track_path(path) {
+        let (sheet, _) =
+            crate::cue::load(Path::new(cue))?.ok_or("the CUE sheet can no longer be read")?;
+        let track = sheet.tracks.iter().find(|t| t.number == n);
+        return Ok(fields
+            .into_iter()
+            .filter_map(|f| {
+                let v = match f {
+                    "title" => track.and_then(|t| t.title.clone()),
+                    "artist" => track.and_then(|t| t.performer.clone()),
+                    "album" => sheet.title.clone(),
+                    "album_artist" => sheet.performer.clone(),
+                    "year" => sheet.date.clone(),
+                    "genre" => sheet.genre.clone(),
+                    _ => return None,
+                };
+                Some((f.to_owned(), v.into_iter().map(OldValue::Text).collect()))
+            })
+            .collect());
+    }
+    let file = read_from_path(Path::new(path)).map_err(|e| e.to_string())?;
+    fields
+        .into_iter()
+        .map(|f| {
+            let key = undo_key(f)?;
+            let values = file.primary_tag().map_or_else(Vec::new, |t| {
+                t.get_items(&key).filter_map(OldValue::of).collect()
+            });
+            Ok((f.to_owned(), values))
+        })
+        .collect()
+}
+
+fn write_path(db: &Connection, path: &str, edits: &TagEdits) -> Result<(), String> {
     let nums = Numbers::parse(edits)?;
-    for path in paths {
-        check_path(root, path)?;
-        in_library(db, path)?;
+    match crate::cue::split_track_path(path) {
+        Some((cue, n)) => {
+            let cue = Path::new(cue);
+            crate::cue::edit(cue, &[n], edits).and_then(|()| crate::index::reindex_cue(db, cue))
+        }
+        None => {
+            let p = Path::new(path);
+            write_one(p, edits, &nums).and_then(|()| refresh_row(db, p))
+        }
     }
-    // CUE tracks: one edit per sheet, then its rows are rebuilt from the sheet.
-    let mut sheets: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
-    for (cue, n) in paths.iter().filter_map(|p| crate::cue::split_track_path(p)) {
-        sheets.entry(cue).or_default().push(n);
+}
+
+// Checks everything first, then writes each track and keeps going past failures. The old values
+// are saved before each write, so a batch that stops halfway can still be undone.
+fn write_all(db: &Connection, root: &Path, items: &[TagWrite]) -> Result<Vec<Failure>, String> {
+    for w in items {
+        Numbers::parse(&w.edits)?;
+        check_path(root, &w.path)?;
+        in_library(db, &w.path)?;
     }
-    for (cue, numbers) in &sheets {
-        crate::cue::edit(Path::new(cue), numbers, edits)
-            .and_then(|()| crate::index::reindex_cue(db, Path::new(cue)))
-            .map_err(|e| format!("{cue}: {e}"))?;
-    }
-    for path in paths
+    let batch: i64 = db
+        .query_row("SELECT COALESCE(MAX(batch), 0) + 1 FROM undo", [], |r| {
+            r.get(0)
+        })
+        .map_err(|e| e.to_string())?;
+    let write = |w: &TagWrite| -> Result<(), String> {
+        let was = values_now(&w.path, &w.edits)?;
+        let was = serde_json::to_string(&was).map_err(|e| e.to_string())?;
+        db.execute(
+            "INSERT INTO undo (batch, path, was) VALUES (?1, ?2, ?3)",
+            params![batch, w.path, was],
+        )
+        .map_err(|e| e.to_string())?;
+        let id = db.last_insert_rowid();
+        write_path(db, &w.path, &w.edits).inspect_err(|_| {
+            let _ = db.execute("DELETE FROM undo WHERE id = ?1", [id]);
+        })
+    };
+    let failures = items
         .iter()
-        .filter(|p| crate::cue::split_track_path(p).is_none())
-    {
-        let p = Path::new(path);
-        write_one(p, edits, &nums)
-            .and_then(|()| refresh_row(db, p))
-            .map_err(|e| format!("{path}: {e}"))?;
+        .filter_map(|w| {
+            write(w).err().map(|error| Failure {
+                path: w.path.clone(),
+                error,
+            })
+        })
+        .collect();
+    db.execute("DELETE FROM undo WHERE batch <= ?1", [batch - UNDO_STEPS])
+        .map_err(|e| e.to_string())?;
+    Ok(failures)
+}
+
+fn restore(db: &Connection, path: &str, was: &Was) -> Result<(), String> {
+    if crate::cue::split_track_path(path).is_some() {
+        let one = |f: &str| {
+            was.get(f)
+                .map(|v| v.first().map_or("", OldValue::text).to_owned())
+        };
+        let edits = TagEdits {
+            title: one("title"),
+            artist: one("artist"),
+            album: one("album"),
+            album_artist: one("album_artist"),
+            year: one("year"),
+            genre: one("genre"),
+            ..Default::default()
+        };
+        // Not write_path: a sheet's date can be more than a plain year.
+        let (cue, n) = crate::cue::split_track_path(path).ok_or("not a CUE track")?;
+        let cue = Path::new(cue);
+        crate::cue::edit(cue, &[n], &edits)?;
+        return crate::index::reindex_cue(db, cue);
     }
-    Ok(())
+    let old = was
+        .iter()
+        .map(|(f, v)| Ok((undo_key(f)?, v)))
+        .collect::<Result<Vec<_>, String>>()?;
+    write_with(Path::new(path), |tag| {
+        for (key, values) in old {
+            tag.remove_key(&key);
+            for v in values {
+                tag.push(v.item(key.clone()));
+            }
+        }
+    })?;
+    refresh_row(db, Path::new(path))
+}
+
+#[derive(Serialize, Debug)]
+pub struct Undone {
+    count: usize,
+    failures: Vec<Failure>,
+}
+
+// Puts back the latest batch that touched tracks still in the library. Tracks that fail keep
+// their undo entry, so it can be tried again.
+fn undo_last(db: &Connection, root: &Path) -> Result<Undone, String> {
+    let rows: Vec<(i64, String, String)> = db
+        .prepare(
+            "SELECT id, path, was FROM undo WHERE path IN (SELECT path FROM tracks) AND batch =
+               (SELECT MAX(batch) FROM undo WHERE path IN (SELECT path FROM tracks))
+             ORDER BY id DESC",
+        )
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    let mut out = Undone {
+        count: 0,
+        failures: Vec::new(),
+    };
+    for (id, path, was) in rows {
+        let done = check_path(root, &path)
+            .and_then(|()| serde_json::from_str(&was).map_err(|e| e.to_string()))
+            .and_then(|was: Was| restore(db, &path, &was))
+            .and_then(|()| {
+                db.execute("DELETE FROM undo WHERE id = ?1", [id])
+                    .map_err(|e| e.to_string())
+            });
+        match done {
+            Ok(_) => out.count += 1,
+            Err(error) => out.failures.push(Failure { path, error }),
+        }
+    }
+    Ok(out)
 }
 
 fn read_extra(path: &Path) -> Result<BTreeMap<String, String>, String> {
@@ -587,6 +817,146 @@ fn target(root: &Path, pattern: &str, row: &Row, from: &Path) -> Result<PathBuf,
     Ok(segments.iter().fold(root.to_path_buf(), |p, s| p.join(s)))
 }
 
+// A pattern piece: text that must be there, or a field to read.
+enum Piece {
+    Text(String),
+    Field(String),
+}
+
+fn pieces(segment: &str) -> Result<Vec<Piece>, String> {
+    let mut out = Vec::new();
+    let mut rest = segment;
+    while let Some(i) = rest.find("%{") {
+        if i > 0 {
+            out.push(Piece::Text(rest[..i].to_owned()));
+        } else if matches!(out.last(), Some(Piece::Field(_))) {
+            return Err("pattern needs some text between two fields".to_owned());
+        }
+        let after = &rest[i + 2..];
+        let end = after.find('}').ok_or("unclosed %{ in pattern")?;
+        let name = &after[..end];
+        if ![
+            "albumartist",
+            "artist",
+            "album",
+            "title",
+            "year",
+            "track",
+            "disc",
+            "genre",
+        ]
+        .contains(&name)
+        {
+            return Err(format!("unknown field %{{{name}}} in pattern"));
+        }
+        out.push(Piece::Field(name.to_owned()));
+        rest = &after[end + 1..];
+    }
+    if !rest.is_empty() {
+        out.push(Piece::Text(rest.to_owned()));
+    }
+    Ok(out)
+}
+
+// Reads `text` along the pieces. A field ends at the first place that lets the rest fit, so
+// "%{artist} - %{title}" reads "A - B - C" as A and "B - C".
+fn read_pieces(pieces: &[Piece], text: &str, out: &mut Vec<(String, String)>) -> bool {
+    match pieces {
+        [] => text.is_empty(),
+        [Piece::Text(t), rest @ ..] => text
+            .strip_prefix(t.as_str())
+            .is_some_and(|left| read_pieces(rest, left, out)),
+        [Piece::Field(name), rest @ ..] => {
+            let ends: Vec<usize> = match rest.first() {
+                Some(Piece::Text(t)) => text.match_indices(t.as_str()).map(|(i, _)| i).collect(),
+                _ => vec![text.len()],
+            };
+            ends.into_iter().any(|end| {
+                let value = text[..end].trim();
+                let number = matches!(name.as_str(), "track" | "disc" | "year");
+                if value.is_empty() || (number && value.parse::<u32>().is_err()) {
+                    return false;
+                }
+                let had = out.len();
+                out.push((name.clone(), value.to_owned()));
+                let fits = read_pieces(rest, &text[end..], out);
+                if !fits {
+                    out.truncate(had);
+                }
+                fits
+            })
+        }
+    }
+}
+
+// Tags read from a file's name and folders, the reverse of renaming. None when it doesn't fit.
+fn tags_from_name(rel: &Path, pattern: &[Vec<Piece>]) -> Option<TagEdits> {
+    let rel = rel.with_extension("");
+    let parts: Vec<_> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect();
+    let mut found = Vec::new();
+    let from = parts.len().checked_sub(pattern.len())?;
+    for (segment, part) in pattern.iter().zip(&parts[from..]) {
+        if !read_pieces(segment, part, &mut found) {
+            return None;
+        }
+    }
+    let mut edits = TagEdits::default();
+    for (name, value) in found {
+        // "01" is stored as 1, like the tag panel does.
+        let plain = value.parse::<u32>().map(|n| n.to_string());
+        match name.as_str() {
+            "albumartist" => edits.album_artist = Some(value),
+            "artist" => edits.artist = Some(value),
+            "album" => edits.album = Some(value),
+            "title" => edits.title = Some(value),
+            "genre" => edits.genre = Some(value),
+            "year" => edits.year = plain.ok(),
+            "track" => edits.track_no = plain.ok(),
+            _ => edits.disc_no = plain.ok(),
+        }
+    }
+    Some(edits)
+}
+
+#[derive(Serialize, Debug)]
+pub struct NameTags {
+    path: String,
+    edits: Option<TagEdits>,
+}
+
+fn names_to_tags(root: &Path, paths: &[String], pattern: &str) -> Result<Vec<NameTags>, String> {
+    let pattern = pattern
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(pieces)
+        .collect::<Result<Vec<_>, _>>()?;
+    if pattern.is_empty() {
+        return Err("pattern is empty".to_owned());
+    }
+    paths
+        .iter()
+        .map(|path| {
+            check_path(root, path)?;
+            // Only the part below the library folder, so its own name is never read as a tag.
+            let rel = Path::new(path)
+                .strip_prefix(root)
+                .map_err(|e| e.to_string())?;
+            let cue = crate::cue::split_track_path(path).is_some();
+            Ok(NameTags {
+                path: path.clone(),
+                edits: if cue {
+                    None
+                } else {
+                    tags_from_name(rel, &pattern)
+                },
+            })
+        })
+        .collect()
+}
+
 fn same_file(a: &Path, b: &Path) -> bool {
     matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
@@ -648,6 +1018,8 @@ fn move_tracked(db: &Connection, from: &str, to: &str) -> Result<(), String> {
             Ok(()) => e.to_string(),
             Err(back) => format!("{e}; could not move file back from {to}: {back}"),
         })?;
+    // Undo entries follow the file. Failing here only costs undo for this track.
+    let _ = db.execute("UPDATE undo SET path = ?1 WHERE path = ?2", [to, from]);
     Ok(())
 }
 
@@ -695,10 +1067,14 @@ pub(crate) async fn blocking<T: Send + 'static>(
 #[tauri::command]
 pub async fn write_tags(
     app: tauri::AppHandle,
-    paths: Vec<String>,
-    edits: TagEdits,
-) -> Result<(), String> {
-    blocking(app, move |db, root| write_all(db, root, &paths, &edits)).await
+    items: Vec<TagWrite>,
+) -> Result<Vec<Failure>, String> {
+    blocking(app, move |db, root| write_all(db, root, &items)).await
+}
+
+#[tauri::command]
+pub async fn undo_tags(app: tauri::AppHandle) -> Result<Undone, String> {
+    blocking(app, undo_last).await
 }
 
 #[tauri::command]
@@ -750,6 +1126,15 @@ pub async fn set_cover(
 }
 
 #[tauri::command]
+pub async fn tags_from_names(
+    app: tauri::AppHandle,
+    paths: Vec<String>,
+    pattern: String,
+) -> Result<Vec<NameTags>, String> {
+    blocking(app, move |_, root| names_to_tags(root, &paths, &pattern)).await
+}
+
+#[tauri::command]
 pub async fn preview_rename(
     app: tauri::AppHandle,
     paths: Vec<String>,
@@ -772,19 +1157,252 @@ mod tests {
     use super::*;
 
     fn test_db() -> Connection {
-        let db = Connection::open_in_memory().expect("open database");
-        db.execute_batch(
-            "CREATE TABLE tracks (
-                id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE,
-                size INTEGER NOT NULL, mtime INTEGER NOT NULL,
-                title TEXT, artist TEXT, album TEXT, album_artist TEXT, genre TEXT,
-                year INTEGER, track_no INTEGER, disc_no INTEGER,
-                has_cover INTEGER NOT NULL DEFAULT 0, cover_path TEXT, duration_ms INTEGER,
-                audio_path TEXT, start_ms INTEGER
-            );",
+        open_db(Path::new(":memory:")).expect("open database")
+    }
+
+    // The same edits for every path; a failed file is an error, as the older tests expect.
+    fn write_same(
+        db: &Connection,
+        root: &Path,
+        paths: &[String],
+        edits: &TagEdits,
+    ) -> Result<(), String> {
+        let json = serde_json::to_value(edits).expect("edits");
+        let items: Vec<TagWrite> = paths
+            .iter()
+            .map(|p| TagWrite {
+                path: p.clone(),
+                edits: serde_json::from_value(json.clone()).expect("edits"),
+            })
+            .collect();
+        match write_all(db, root, &items)?.first() {
+            Some(f) => Err(format!("{}: {}", f.path, f.error)),
+            None => Ok(()),
+        }
+    }
+
+    // Artist, title and recording date as the file has them, every value.
+    fn stored(path: &Path) -> Vec<String> {
+        let file = read_from_path(path).expect("read");
+        let tag = file.primary_tag().expect("tag");
+        [
+            ItemKey::TrackArtist,
+            ItemKey::TrackTitle,
+            ItemKey::RecordingDate,
+        ]
+        .iter()
+        .flat_map(|k| tag.get_strings(k).map(str::to_owned).collect::<Vec<_>>())
+        .collect()
+    }
+
+    #[test]
+    fn undo_restores_every_value_and_steps_back_through_batches() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = test_db();
+        let path = flac(dir.path(), "a.flac");
+        write_with(&path, |tag| {
+            for a in ["One", "Two"] {
+                tag.push(TagItem::new(
+                    ItemKey::TrackArtist,
+                    ItemValue::Text(a.into()),
+                ));
+            }
+            tag.insert_text(ItemKey::RecordingDate, "1999-05-04".into());
+        })
+        .expect("seed");
+        let before = stored(&path);
+        assert_eq!(before, ["One", "Two", "1999-05-04"]);
+        let p = add(&db, &path);
+        let first = TagEdits {
+            artist: Some("X".into()),
+            title: Some("T".into()),
+            year: Some("2001".into()),
+            ..Default::default()
+        };
+        let second = TagEdits {
+            artist: Some("Y".into()),
+            ..Default::default()
+        };
+        write_same(&db, dir.path(), std::slice::from_ref(&p), &first).expect("first");
+        let middle = stored(&path);
+        write_same(&db, dir.path(), std::slice::from_ref(&p), &second).expect("second");
+
+        assert_eq!(undo_last(&db, dir.path()).expect("undo").count, 1);
+        assert_eq!(stored(&path), middle);
+        assert_eq!(undo_last(&db, dir.path()).expect("undo").count, 1);
+        assert_eq!(stored(&path), before);
+        assert_eq!(undo_last(&db, dir.path()).expect("undo").count, 0);
+    }
+
+    #[test]
+    fn file_names_become_tags() {
+        let read = |path: &str, pattern: &str| {
+            names_to_tags(Path::new("/m"), &[path.to_owned()], pattern)
+                .map(|mut v| v.remove(0).edits)
+        };
+        let t = read(
+            "/m/Band/LP (1999)/01. A - B.flac",
+            "%{artist}/%{album} (%{year})/%{track}. %{title}",
         )
-        .expect("create schema");
-        db
+        .expect("pattern")
+        .expect("fits");
+        assert_eq!(t.artist.as_deref(), Some("Band"));
+        assert_eq!(t.album.as_deref(), Some("LP"));
+        assert_eq!(t.year.as_deref(), Some("1999"));
+        assert_eq!(t.track_no.as_deref(), Some("1"));
+        assert_eq!(t.title.as_deref(), Some("A - B"));
+        assert!(t.genre.is_none());
+
+        let t = read("/m/x/A - B - C.mp3", "%{artist} - %{title}").expect("pattern");
+        assert_eq!(t.expect("fits").title.as_deref(), Some("B - C"));
+        // Not a number, too few folders (the library folder is not one), and CUE tracks.
+        assert!(
+            read("/m/Intro.mp3", "%{track} %{title}")
+                .expect("p")
+                .is_none()
+        );
+        assert!(read("/m/A.mp3", "%{artist}/%{title}").expect("p").is_none());
+        assert!(read("/m/a.cue#01", "%{title}").expect("p").is_none());
+        // Names with dots keep everything before the real extension; text outside ASCII is fine.
+        let t = read("/m/Björk - Jóga vol.2.mp3", "%{artist} - %{title}").expect("p");
+        assert_eq!(t.expect("fits").title.as_deref(), Some("Jóga vol.2"));
+        for bad in ["", "%{nope}", "%{title", "%{track}%{title}"] {
+            assert!(read("/m/a.mp3", bad).is_err(), "{bad}");
+        }
+        assert!(read("/other/a.mp3", "%{title}").is_err());
+    }
+
+    #[test]
+    fn undo_keeps_comment_language_and_description() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = test_db();
+        let path = mp3(dir.path(), "a.mp3", false, Some("A"));
+        write_with(&path, |tag| {
+            for (text, lang, about) in [("My note", *b"eng", ""), ("0000AAAA", *b"eng", "iTunNORM")]
+            {
+                tag.push(OldValue::Frame(text.into(), lang, about.into()).item(ItemKey::Comment));
+            }
+        })
+        .expect("seed");
+        let comments = || {
+            let file = read_from_path(&path).expect("read");
+            let tag = file.primary_tag().expect("tag");
+            let mut all: Vec<_> = tag
+                .get_items(&ItemKey::Comment)
+                .map(|i| {
+                    let text = i.value().text().unwrap_or_default().to_owned();
+                    (text, *i.lang(), i.description().to_owned())
+                })
+                .collect();
+            all.sort();
+            all
+        };
+        let before = comments();
+        assert_eq!(before.len(), 2);
+        let p = add(&db, &path);
+        let mut edits = TagEdits::default();
+        edits.extra.insert("comment".into(), "New".into());
+        write_same(&db, dir.path(), &[p], &edits).expect("write");
+        assert_ne!(comments(), before);
+        assert_eq!(undo_last(&db, dir.path()).expect("undo").count, 1);
+        assert_eq!(comments(), before);
+    }
+
+    #[test]
+    fn a_year_edit_shows_when_the_file_has_year_and_date() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = test_db();
+        let path = flac(dir.path(), "a.flac");
+        write_with(&path, |tag| {
+            tag.insert_text(ItemKey::Year, "1999".into());
+            tag.insert_text(ItemKey::RecordingDate, "1999-05-04".into());
+        })
+        .expect("seed");
+        let p = add(&db, &path);
+        let edits = TagEdits {
+            year: Some("2001".into()),
+            ..Default::default()
+        };
+        write_same(&db, dir.path(), &[p], &edits).expect("write");
+        let year: i64 = db
+            .query_row("SELECT year FROM tracks", [], |r| r.get(0))
+            .expect("year");
+        assert_eq!(year, 2001);
+        assert_eq!(stored(&path), ["2001-05-04"]);
+    }
+
+    #[test]
+    fn undo_follows_a_renamed_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = test_db();
+        let path = mp3(dir.path(), "a.mp3", true, Some("Old"));
+        let p = add(&db, &path);
+        let edits = TagEdits {
+            artist: Some("New".into()),
+            ..Default::default()
+        };
+        write_same(&db, dir.path(), std::slice::from_ref(&p), &edits).expect("write");
+        let to = dir.path().join("b.mp3");
+        move_tracked(&db, &p, &to.to_string_lossy()).expect("rename");
+        assert_eq!(undo_last(&db, dir.path()).expect("undo").count, 1);
+        assert_eq!(stored(&to), ["Old"]);
+        assert_eq!(header(&to)[3], 3, "stays ID3v2.3");
+    }
+
+    #[test]
+    fn undo_puts_a_cue_sheet_back() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = test_db();
+        flac(dir.path(), "LP.flac");
+        let cue = dir.path().join("LP.cue");
+        let text = "PERFORMER \"A\"\nTITLE \"LP\"\nREM DATE 1999-05-04\nFILE \"LP.flac\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"One\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Two\"\n    INDEX 01 01:00:00\n";
+        std::fs::write(&cue, text).expect("cue");
+        let paths = [
+            crate::cue::track_path(&cue, 1),
+            crate::cue::track_path(&cue, 2),
+        ];
+        crate::index::scan(dir.path(), &db, &dir.path().join("cache"), |_, _| {}).expect("scan");
+        let edits = TagEdits {
+            artist: Some("B".into()),
+            album: Some("Other".into()),
+            year: Some("2001".into()),
+            ..Default::default()
+        };
+        write_same(&db, dir.path(), &paths, &edits).expect("write");
+        assert_ne!(std::fs::read_to_string(&cue).expect("read"), text);
+        assert_eq!(undo_last(&db, dir.path()).expect("undo").count, 2);
+        // Quoting may differ, so compare what the sheets say.
+        assert_eq!(
+            crate::cue::parse(&std::fs::read_to_string(&cue).expect("read")),
+            crate::cue::parse(text)
+        );
+    }
+
+    #[test]
+    fn a_failed_track_does_not_stop_the_batch() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = test_db();
+        let bad = dir.path().join("bad.mp3");
+        std::fs::write(&bad, b"not audio").expect("write");
+        let bad = add(&db, &bad);
+        let good = mp3(dir.path(), "good.mp3", false, Some("Old"));
+        let good_p = add(&db, &good);
+        let items: Vec<TagWrite> = [&bad, &good_p]
+            .into_iter()
+            .map(|p| TagWrite {
+                path: p.clone(),
+                edits: TagEdits {
+                    artist: Some("New".into()),
+                    ..Default::default()
+                },
+            })
+            .collect();
+        let failed = write_all(&db, dir.path(), &items).expect("write");
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].path, bad);
+        assert_eq!(stored(&good), ["New"]);
+        assert_eq!(undo_last(&db, dir.path()).expect("undo").count, 1);
+        assert_eq!(stored(&good), ["Old"]);
     }
 
     // Five silent MPEG1 Layer III frames (128 kbps, 44.1 kHz, 417 bytes each).
@@ -908,7 +1526,7 @@ mod tests {
         };
         for path in files {
             let p = add(&db, &path);
-            write_all(&db, dir.path(), std::slice::from_ref(&p), &edits)
+            write_same(&db, dir.path(), std::slice::from_ref(&p), &edits)
                 .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 
             let file = read_from_path(&path).expect("read back");
@@ -952,7 +1570,7 @@ mod tests {
             let p = add(&db, &path);
             let one = std::slice::from_ref(&p);
             let lyrics = "Line one\nLine two";
-            write_all(
+            write_same(
                 &db,
                 dir.path(),
                 one,
@@ -980,13 +1598,13 @@ mod tests {
                 "{path:?}"
             );
 
-            write_all(&db, dir.path(), one, &set(&[("composer", "")])).expect("clear");
+            write_same(&db, dir.path(), one, &set(&[("composer", "")])).expect("clear");
             let got = &read_all(&db, dir.path(), one).expect("read")[0];
             assert!(!got.contains_key("composer"), "{path:?}");
             assert!(got.contains_key("lyrics"), "{path:?}");
         }
         let p = dir.path().join("b.mp3").to_string_lossy().into_owned();
-        let err = write_all(&db, dir.path(), &[p], &set(&[("nope", "x")])).expect_err("unknown");
+        let err = write_same(&db, dir.path(), &[p], &set(&[("nope", "x")])).expect_err("unknown");
         assert!(err.contains("unknown tag field"), "{err}");
     }
 
@@ -1040,7 +1658,7 @@ mod tests {
                 track_no: Some("3".into()),
                 ..Default::default()
             };
-            write_all(&db, dir.path(), std::slice::from_ref(&p), &edits).expect("write tags");
+            write_same(&db, dir.path(), std::slice::from_ref(&p), &edits).expect("write tags");
 
             let file = read_from_path(&path).expect("read back");
             let tag = file.primary_tag().expect("tag");
@@ -1095,7 +1713,7 @@ mod tests {
             artist: Some(String::new()),
             ..Default::default()
         };
-        write_all(&db, dir.path(), &[p], &edits).expect("write tags");
+        write_same(&db, dir.path(), &[p], &edits).expect("write tags");
 
         let file = read_from_path(&path).expect("read back");
         assert_eq!(file.primary_tag().and_then(|t| t.artist()), None);
@@ -1118,7 +1736,7 @@ mod tests {
             track_no: Some("abc".into()),
             ..Default::default()
         };
-        let err = write_all(&db, dir.path(), &[p], &edits).expect_err("must fail");
+        let err = write_same(&db, dir.path(), &[p], &edits).expect_err("must fail");
         assert!(err.contains("track"), "{err}");
         assert_eq!(std::fs::read(&path).expect("read"), before);
         assert_eq!(std::fs::read_dir(dir.path()).expect("list").count(), 1);

@@ -36,6 +36,12 @@ fn open_db(path: &Path) -> Result<rusqlite::Connection, String> {
             cover_path TEXT,
             duration_ms INTEGER
          );
+         CREATE TABLE IF NOT EXISTS undo (
+            id INTEGER PRIMARY KEY,
+            batch INTEGER NOT NULL,
+            path TEXT NOT NULL,
+            was TEXT NOT NULL
+         );
          CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album_artist, album);",
     )
     .map_err(|e| e.to_string())?;
@@ -91,6 +97,18 @@ fn open_db(path: &Path) -> Result<rusqlite::Connection, String> {
         conn.execute_batch(
             "ALTER TABLE tracks ADD COLUMN audio_path TEXT;
              ALTER TABLE tracks ADD COLUMN start_ms INTEGER;",
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    // Version 1: older scans missed the year in ID3v2 tags. Mtime 0 makes the next scan read
+    // those files again.
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    if version < 1 {
+        conn.execute_batch(
+            "UPDATE tracks SET mtime = 0 WHERE year IS NULL AND audio_path IS NULL;
+             PRAGMA user_version = 1;",
         )
         .map_err(|e| e.to_string())?;
     }
@@ -190,12 +208,16 @@ pub fn run() {
             browse::list_tracks,
             browse::search,
             browse::search_all,
+            browse::list_issues,
+            browse::list_issue_tracks,
             browse::list_all_albums,
             browse::list_all_tracks,
             tagedit::write_tags,
+            tagedit::undo_tags,
             tagedit::read_tags,
             tagedit::file_info,
             tagedit::set_cover,
+            tagedit::tags_from_names,
             tagedit::preview_rename,
             tagedit::apply_rename,
             mb::match_album,
