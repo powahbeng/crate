@@ -45,6 +45,7 @@
             <button type="button" data-browse="albums" aria-pressed="false" title="Browse by album (⌘2)" aria-keyshortcuts="Meta+2">Albums</button>
             <button type="button" data-browse="tracks" aria-pressed="false" title="Browse by track (⌘3)" aria-keyshortcuts="Meta+3">Tracks</button>
           </div>
+          <button id="panel-toggle" type="button" class="icon-btn" aria-label="Tag panel" aria-controls="tags" aria-expanded="true" title="Show or hide the tag panel (⌘I)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M14.5 5v14"/></svg></button>
         </header>
         <p id="error" role="alert" hidden></p>
         <div id="panes" class="panes">
@@ -322,6 +323,11 @@
           <button id="match-apply" type="button" disabled>Apply</button>
         </div>
       </div>
+    </dialog>
+    <dialog id="keys-dlg" aria-labelledby="keys-h">
+      <h2 id="keys-h">Keyboard shortcuts</h2>
+      <div id="keys" class="keys"></div>
+      <div class="actions"><button type="button" data-close>Close</button></div>
     </dialog>
     <dialog id="dev-dlg" aria-labelledby="dev-dlg-h">
       <form id="dev-form" method="dialog">

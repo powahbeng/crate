@@ -43,6 +43,7 @@ const els = {
   fileInfo: $("#file-info"),
   infoBox: $("#info-box"),
   dockMenu: $("#dock-menu"),
+  panelToggle: $("#panel-toggle"),
   plQ: $("#pl-q"),
   plResults: $("#pl-results"),
   tagsHint: $("#tags-hint"),
@@ -756,13 +757,6 @@ async function showBrowse() {
 }
 
 for (const b of document.querySelectorAll("button[data-browse]")) b.addEventListener("click", () => setBrowse(b.dataset.browse));
-document.addEventListener("keydown", (e) => {
-  const mode = { 1: "artists", 2: "albums", 3: "tracks" }[e.key];
-  if (!mode || !(e.metaKey || e.ctrlKey) || els.libraryView.hidden) return;
-  e.preventDefault();
-  setBrowse(mode);
-});
-
 async function openHit(name, albumName) {
   els.query.value = "";
   searching = false;
@@ -961,13 +955,6 @@ async function chooseFolder() {
 
 els.pick.addEventListener("click", chooseFolder);
 els.rescan.addEventListener("click", scan);
-document.addEventListener("keydown", (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "o") {
-    e.preventDefault();
-    chooseFolder();
-  }
-});
-
 // Re-run the current view so edits and renames show up.
 async function refresh() {
   const done = [loadArtists(), loadTree(), loadIssues()];
@@ -1529,6 +1516,10 @@ const tagActions = () => [
   { item: "Separator" },
   { text: "Rename files from tags…", action: openRename },
 ];
+const editTags = () => {
+  setPanel(true);
+  els.editForm.elements.title.focus();
+};
 els.fixOpen.addEventListener("click", () => popMenu(tagActions()));
 
 async function numberTracks() {
@@ -1582,7 +1573,7 @@ async function trackMenu(e) {
     { text: n > 1 ? `Play ${n} tracks` : "Play", action: playPicked },
     await playlistSubmenu(paths),
     { item: "Separator" },
-    { text: n > 1 ? `Edit tags of ${n} tracks` : "Edit tags", action: () => els.editForm.elements.title.focus() },
+    { text: n > 1 ? `Edit tags of ${n} tracks` : "Edit tags", action: editTags },
     ...tagActions(),
   ]);
 }
@@ -2427,26 +2418,47 @@ for (const bar of els.panes.querySelectorAll(".split")) {
   });
 }
 
-// Tag panel position, remembered per machine; storage can be blocked, so default to right.
+// Tag panel: on or off, and its side. Both are remembered per machine; storage can be blocked,
+// so default to on, at the right. A narrow window puts it on top, where the lists keep their width.
+let dock = "right";
+let panelOn = true;
+const narrow = matchMedia("(max-width: 1240px)");
+function showDock() {
+  document.body.dataset.dock = !panelOn ? "off" : narrow.matches ? "top" : dock;
+  els.panelToggle.setAttribute("aria-expanded", String(panelOn));
+  els.dockMenu.hidden = narrow.matches;
+}
 function setDock(side) {
-  document.body.dataset.dock = side;
+  dock = side;
+  showDock();
   try {
     localStorage.setItem("dock", side);
   } catch {}
 }
+function setPanel(on) {
+  panelOn = on;
+  showDock();
+  try {
+    localStorage.setItem("panel", on ? "1" : "0");
+  } catch {}
+}
+els.panelToggle.addEventListener("click", () => setPanel(!panelOn));
 els.dockMenu.addEventListener("click", () =>
   popMenu(
     [["Left", "left"], ["Top", "top"], ["Right", "right"]].map(([text, side]) => ({
       text,
-      checked: document.body.dataset.dock === side,
+      checked: dock === side,
       action: () => setDock(side),
     })),
   ),
 );
+narrow.addEventListener("change", showDock);
 try {
   const saved = localStorage.getItem("dock");
-  if (["left", "top", "right"].includes(saved)) setDock(saved);
+  if (["left", "top", "right"].includes(saved)) dock = saved;
+  panelOn = localStorage.getItem("panel") !== "0";
 } catch {}
+showDock();
 
 // Hash routing: #playlists and #sync show their views, anything else the library.
 function route() {
@@ -2682,6 +2694,123 @@ els.devConfirm.addEventListener("click", () => {
   if (!plan || plan !== shownPlan) return;
   return devApply(true);
 });
+// The menu bar, and the shortcut list drawn from the same table. An item: [text, keys, what it does].
+const pickedOnly = (run) => () => (els.libraryView.hidden || !picks() ? say("Pick some tracks first.") : run());
+const tracksOnly = (run) => () => (scope === "tracks" ? run() : say("Pick single tracks for this."));
+const inLibrary = (run) => () => {
+  if (els.libraryView.hidden) {
+    location.hash = "#library";
+    route();
+  }
+  return run();
+};
+const MENUS = [
+  ["File", [
+    ["Choose Music Folder…", "CmdOrCtrl+O", chooseFolder],
+    ["Rescan Library", "CmdOrCtrl+R", () => root && !els.rescan.disabled && scan()],
+    null,
+    ["New Playlist", "CmdOrCtrl+N", () => els.plNew.click()],
+    ["Save", "CmdOrCtrl+S", save],
+  ]],
+  ["Edit", [
+    { item: "Undo" }, { item: "Redo" }, null,
+    { item: "Cut" }, { item: "Copy" }, { item: "Paste" },
+    ["Select All", "CmdOrCtrl+A", selectAll],
+    null,
+    ["Undo Last Tag Save", "CmdOrCtrl+Alt+Z", inLibrary(undoTags)],
+    ["Find", "CmdOrCtrl+F", inLibrary(() => els.query.select())],
+  ]],
+  ["View", [
+    ["Artists", "CmdOrCtrl+1", inLibrary(() => setBrowse("artists"))],
+    ["Albums", "CmdOrCtrl+2", inLibrary(() => setBrowse("albums"))],
+    ["Tracks", "CmdOrCtrl+3", inLibrary(() => setBrowse("tracks"))],
+    ["Sync", "CmdOrCtrl+4", () => (location.hash = "#sync")],
+    null,
+    ["Edit Tags in a Table", "CmdOrCtrl+T", inLibrary(() => els.gridToggle.click())],
+    ["Show or Hide Tag Panel", "CmdOrCtrl+I", inLibrary(() => setPanel(!panelOn))],
+  ]],
+  ["Tags", [
+    ["Edit Tags", "CmdOrCtrl+E", pickedOnly(tracksOnly(editTags))],
+    ["Match Album Online…", "CmdOrCtrl+Shift+M", pickedOnly(openMatch)],
+    ["Tags from File Names…", "CmdOrCtrl+Shift+F", pickedOnly(openFill)],
+    ["Number Tracks in This Order", "", pickedOnly(tracksOnly(numberTracks))],
+    ["Rename Files from Tags…", "CmdOrCtrl+Shift+R", pickedOnly(openRename)],
+    null,
+    ["Add to Playlist…", "CmdOrCtrl+Shift+P", pickedOnly(() => els.sendOpen.click())],
+  ]],
+  ["Playback", [
+    ["Play or Pause", "CmdOrCtrl+P", () => els.playBtn.click()],
+    ["Next Track", "CmdOrCtrl+Alt+Right", () => skip(1)],
+    ["Previous Track", "CmdOrCtrl+Alt+Left", () => skip(-1)],
+  ]],
+];
+
+function save() {
+  if (!els.plView.hidden) return els.plSave.click();
+  if (els.libraryView.hidden) return;
+  if (gridOn && gridEdits.size) return els.gridSave.click();
+  if (!els.editSave.disabled) els.editForm.requestSubmit();
+}
+
+function selectAll() {
+  const box = document.activeElement;
+  if (box?.matches("textarea, input:not([type=checkbox], [type=range])")) return box.select();
+  if (!els.plView.hidden) {
+    plSel = new Set(plEntries.keys());
+    return plSync();
+  }
+  if (els.libraryView.hidden || gridOn || !shown.length) return;
+  scope = "tracks";
+  selectRange(0, shown.length - 1);
+  syncSelection();
+}
+
+function showKeys() {
+  const key = (k) => k.split("+").map((x) => ({ CmdOrCtrl: "⌘", Shift: "⇧", Alt: "⌥", Right: "→", Left: "←" })[x] ?? x).join(" ");
+  const lists = [
+    ...MENUS.map(([title, items]) => [title, items.filter((i) => Array.isArray(i) && i[1]).map(([text, k]) => [text, key(k)])]),
+    ["In a list", [
+      ["Play", "Return"], ["Play or pause", "Space"], ["Pick more", "⌘ click"], ["Pick a range", "⇧ click"],
+      ["Move a playlist song", "⌥ ↑ ↓"], ["Remove from playlist", "Delete"], ["Back to all albums", "Esc"],
+    ]],
+  ];
+  $("#keys").replaceChildren(
+    ...lists.map(([title, items]) => {
+      const box = el("section");
+      const dl = el("dl");
+      for (const [text, k] of items) {
+        const line = el("div");
+        line.append(el("dt", "", text), el("dd", "", k));
+        dl.append(line);
+      }
+      box.append(el("h3", "", title), dl);
+      return box;
+    }),
+  );
+  $("#keys-dlg").showModal();
+}
+
+async function buildMenuBar() {
+  // A dialog is waiting for an answer: only Select All still makes sense.
+  const guard = (run) => () => (run !== selectAll && document.querySelector("dialog[open]") ? undefined : run());
+  const line = (i) => {
+    if (!i) return { item: "Separator" };
+    if (!Array.isArray(i)) return i;
+    const [text, accelerator, run] = i;
+    return { text, ...(accelerator && { accelerator }), action: guard(run) };
+  };
+  const menu = await Menu.new({
+    items: [
+      { text: "Crate", items: ["About", null, "Services", null, "Hide", "HideOthers", "ShowAll", null, "Quit"].map((i) => ({ item: i === "About" ? { About: null } : (i ?? "Separator") })) },
+      ...MENUS.map(([text, items]) => ({ text, items: items.map(line) })),
+      { text: "Window", items: ["Minimize", "Maximize", "Fullscreen", "Separator", "CloseWindow"].map((item) => ({ item })) },
+      { text: "Help", items: [{ text: "Keyboard Shortcuts", accelerator: "CmdOrCtrl+/", action: guard(showKeys) }] },
+    ],
+  });
+  await menu.setAsAppMenu();
+}
+buildMenuBar().catch((err) => showError(`menu: ${err}`));
+
 window.addEventListener("hashchange", route);
 route();
 

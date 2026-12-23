@@ -425,8 +425,8 @@ main { grid-area: main; }
 #tags { grid-area: tags; min-width: 0; min-height: 0; overflow: hidden auto; background: var(--panel); border-left: 1px solid var(--line); }
 body[data-dock="left"] #tags { border-left: 0; border-right: 1px solid var(--line); }
 body[data-dock="top"] #tags { max-height: 38vh; border-left: 0; border-bottom: 1px solid var(--line); }
-body:not([data-view="library"]) #tags { display: none; }
-body:not([data-view="library"]) { grid-template-areas: "nav main" "bar bar"; grid-template-columns: 200px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+body:not([data-view="library"]) #tags, body[data-dock="off"] #tags, #dock-menu[hidden] { display: none; }
+body:not([data-view="library"]), body[data-dock="off"] { grid-template-areas: "nav main" "bar bar"; grid-template-columns: 200px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
 #tags .head { position: sticky; top: 0; z-index: 1; flex-wrap: wrap; row-gap: 4px; background: var(--panel); padding: 6px 16px 10px 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
 .tag-bar { flex-basis: 100%; display: flex; align-items: center; gap: 8px; padding-left: 12px; }
 .tag-bar[hidden] { display: none; }
@@ -627,6 +627,18 @@ button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accen
 /* Track and disc sit side by side, so the short number boxes don't take a full row each. */
 body:not([data-dock="top"]) #edit-form .fields:not(#extra-fields) { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; }
 body:not([data-dock="top"]) #edit-form .fields:not(#extra-fields) > .field:not(:has([name="year"], [name="genre"], [name="track_no"], [name="disc_no"])) { grid-column: 1 / -1; }
+
+#panel-toggle { flex: none; border-radius: 6px; color: var(--muted); }
+#panel-toggle[aria-expanded="true"] { color: var(--accent); }
+
+/* Shortcut list */
+#keys-dlg { width: min(760px, 92vw); }
+.keys { columns: 2; column-gap: 32px; margin-bottom: 12px; font-size: 13px; }
+.keys section { break-inside: avoid; padding-bottom: 12px; }
+.keys h3 { margin: 0 0 4px; color: var(--muted); font-size: 12px; }
+.keys dl { margin: 0; }
+.keys dl div { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
+.keys dd { margin: 0; color: var(--muted); white-space: nowrap; }
 
 /* Resize bars between the library panes. */
 .split { position: relative; cursor: col-resize; touch-action: none; }
