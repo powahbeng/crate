@@ -10,6 +10,7 @@ const els = {
   progress: $("#progress"),
   query: $("#query"),
   status: $("#status"),
+  undo: $("#undo"),
   error: $("#error"),
   artists: $("#artists"),
   albums: $("#albums"),
@@ -153,6 +154,34 @@ async function call(cmd, args, out = els.error) {
     showError(`${cmd}: ${err}`, out);
   }
 }
+
+// The status line. `undo` offers to take back the tag save it reports.
+function say(text, undo = false) {
+  els.status.textContent = text;
+  els.undo.hidden = !undo;
+}
+
+// Writes tags as one undo step. Returns the tracks that failed, or null when nothing was written.
+async function saveTags(items, out = els.error) {
+  const failed = await call("write_tags", { items }, out);
+  if (!failed) return null;
+  if (failed.length) showError(failed.map((f) => `${baseName(f.path)}: ${f.error}`).join("\n"), out);
+  const n = items.length - failed.length;
+  if (n) say(`Tags saved on ${plural(n, "track")}.`, true);
+  return failed;
+}
+
+async function undoTags() {
+  if (dirty.size || coverChange || gridEdits.size) return say("Save or revert your open edits first, then undo.");
+  clearError();
+  const done = await call("undo_tags");
+  if (!done) return;
+  if (done.failures.length) showError(done.failures.map((f) => `${baseName(f.path)}: ${f.error}`).join("\n"));
+  await refresh();
+  await loadPanel(true);
+  say(done.count ? `Put back the old tags on ${plural(done.count, "track")}.` : "Nothing to undo.");
+}
+els.undo.addEventListener("click", undoTags);
 
 function fmtTime(ms) {
   if (ms == null) return "";
@@ -675,16 +704,16 @@ function leaveFolder() {
 
 async function scan() {
   els.pick.disabled = els.rescan.disabled = true;
-  els.status.textContent = "Scanning…";
+  say("Scanning…");
   els.progress.value = 0;
   els.progress.hidden = false;
   try {
     const stats = await call("scan_library");
     if (stats) {
-      els.status.textContent = `${stats.total} tracks (${stats.added} new, ${stats.updated} updated, ${stats.removed} removed)`;
+      say(`${stats.total} tracks (${stats.added} new, ${stats.updated} updated, ${stats.removed} removed)`);
       await refresh();
     } else {
-      els.status.textContent = "";
+      say("");
     }
   } finally {
     els.progress.hidden = true;
@@ -1094,12 +1123,12 @@ els.editForm.addEventListener("submit", async (e) => {
   clearError(els.editError);
   let ok = true;
   if (dirty.size) {
-    ok = (await call("write_tags", { paths: editPaths, edits }, els.editError)) !== undefined;
+    ok = (await saveTags(editPaths.map((path) => ({ path, edits })), els.editError))?.length === 0;
   }
   if (ok && coverChange) {
     const n = await call("set_cover", { paths: editPaths, imagePath: coverChange.path ?? null, wholeAlbum: coverWhole }, els.editError);
     ok = n !== undefined;
-    if (ok) els.status.textContent = `Cover ${coverChange.path ? "set on" : "removed from"} ${plural(n, "track")}`;
+    if (ok) say(`Cover ${coverChange.path ? "set on" : "removed from"} ${plural(n, "track")}.`, dirty.size > 0);
   }
   if (!ok) return (els.editSave.disabled = false);
   dirty.clear();
@@ -1172,20 +1201,14 @@ els.gridRevert.addEventListener("click", () => {
   renderGrid();
 });
 
-// One write per track; a failed track keeps its edits so nothing typed is lost.
+// A failed track keeps its edits so nothing typed is lost.
 els.gridSave.addEventListener("click", async () => {
   els.gridSave.disabled = true;
   clearError();
-  const errors = [];
-  for (const [path, edits] of [...gridEdits]) {
-    try {
-      await invoke("write_tags", { paths: [path], edits });
-      gridEdits.delete(path);
-    } catch (err) {
-      errors.push(`${path}: ${err}`);
-    }
-  }
-  if (errors.length) showError(errors.join("\n"));
+  const failed = await saveTags([...gridEdits].map(([path, edits]) => ({ path, edits })));
+  if (!failed) return gridCount();
+  const keep = new Set(failed.map((f) => f.path));
+  for (const path of [...gridEdits.keys()]) if (!keep.has(path)) gridEdits.delete(path);
   await refresh();
   gridCount();
 });
@@ -1240,7 +1263,7 @@ async function addToPlaylist(name, paths, isNew = false, out = els.error) {
   const ok = (await call("save_playlist", { name, paths: [...entries.map((x) => x.path), ...add] }, out)) !== undefined;
   if (!ok) return false;
   const msg = add.length ? `Added ${plural(add.length, "track")} to ${name}` : `Already in ${name}`;
-  els.status.textContent = msg;
+  say(msg);
   els.plStatus.textContent = msg;
   if (plName === name && !plDirty) {
     plName = null;
@@ -1538,19 +1561,13 @@ els.matchApply.addEventListener("click", async () => {
   setMatchBusy(true);
   clearError(els.matchError);
   els.matchNote.hidden = true;
-  let ok = true;
-  let written = 0;
-  const changing = matchRows.filter((r) => r.diffs.some((d) => d.changed));
-  for (const r of changing) {
-    const edits = {};
-    for (const d of r.diffs) if (d.changed) edits[d.field] = d.new ?? "";
-    ok = (await call("write_tags", { paths: [r.path], edits }, els.matchError)) !== undefined;
-    if (!ok) break;
-    written++;
-  }
+  const items = matchRows
+    .filter((r) => r.diffs.some((d) => d.changed))
+    .map((r) => ({ path: r.path, edits: Object.fromEntries(r.diffs.filter((d) => d.changed).map((d) => [d.field, d.new ?? ""])) }));
+  const failed = items.length ? await saveTags(items, els.matchError) : [];
+  const ok = failed?.length === 0;
   let note = "";
-  // write_tags runs per track (each has its own values), so a failure can leave earlier ones written.
-  if (!ok) note = `Tag write stopped: ${written} of ${changing.length} tracks were written. Reselect the album to see what changed.`;
+  if (failed?.length) note = `${plural(failed.length, "track")} of ${items.length} could not be written.`;
   if (ok && els.matchCover.checked) {
     const paths = matchTracks.map((t) => t.path);
     // Tags are written by now: any cover failure is a note, never a failed apply.
@@ -2276,10 +2293,10 @@ route();
   } catch {}
   applyBrowse(["albums", "tracks"].includes(saved) ? saved : "artists");
   if (!root) {
-    els.status.textContent = "Choose the folder that holds your music.";
+    say("Choose the folder that holds your music.");
     return empty(els.artists, "No library yet");
   }
-  els.status.textContent = root;
+  say(root);
   await showBrowse();
   // Pick up files changed outside the app; unchanged files are skipped, so this is quick.
   await scan();

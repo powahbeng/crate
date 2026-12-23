@@ -43,7 +43,10 @@
           </div>
           <button id="send-open" type="button" disabled>Add to playlist</button>
         </header>
-        <p id="status" role="status"></p>
+        <div class="status-line">
+          <p id="status" role="status"></p>
+          <button id="undo" type="button" hidden>Undo</button>
+        </div>
         <p id="error" role="alert" hidden></p>
         <div id="panes" class="panes">
           <section id="artists-pane" aria-labelledby="artists-h">

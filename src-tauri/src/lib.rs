@@ -36,6 +36,12 @@ fn open_db(path: &Path) -> Result<rusqlite::Connection, String> {
             cover_path TEXT,
             duration_ms INTEGER
          );
+         CREATE TABLE IF NOT EXISTS undo (
+            id INTEGER PRIMARY KEY,
+            batch INTEGER NOT NULL,
+            path TEXT NOT NULL,
+            was TEXT NOT NULL
+         );
          CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album_artist, album);",
     )
     .map_err(|e| e.to_string())?;
@@ -205,6 +211,7 @@ pub fn run() {
             browse::list_all_albums,
             browse::list_all_tracks,
             tagedit::write_tags,
+            tagedit::undo_tags,
             tagedit::read_tags,
             tagedit::file_info,
             tagedit::set_cover,

@@ -157,8 +157,10 @@ input[type="search"] {
 
 button:disabled { opacity: 0.5; cursor: default; }
 
-#status { margin: 8px 0 0; min-height: 1.5em; overflow-wrap: anywhere; }
-#error { margin: 4px 0 0; color: #d33; }
+.status-line { display: flex; align-items: center; gap: 10px; min-height: 28px; margin-top: 8px; }
+.status-line button { padding: 1px 10px; font-size: 12px; }
+#status { margin: 0; overflow-wrap: anywhere; }
+#error { margin: 4px 0 0; color: #d33; white-space: pre-line; }
 
 .panes {
   flex: 1;
