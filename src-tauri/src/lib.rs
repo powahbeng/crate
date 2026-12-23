@@ -94,6 +94,18 @@ fn open_db(path: &Path) -> Result<rusqlite::Connection, String> {
         )
         .map_err(|e| e.to_string())?;
     }
+    // Version 1: older scans missed the year in ID3v2 tags. Mtime 0 makes the next scan read
+    // those files again.
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    if version < 1 {
+        conn.execute_batch(
+            "UPDATE tracks SET mtime = 0 WHERE year IS NULL AND audio_path IS NULL;
+             PRAGMA user_version = 1;",
+        )
+        .map_err(|e| e.to_string())?;
+    }
     if !had_fts {
         conn.execute("INSERT INTO tracks_fts(tracks_fts) VALUES ('rebuild')", [])
             .map_err(|e| e.to_string())?;
