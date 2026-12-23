@@ -520,8 +520,13 @@ function play() {
   clip = clipOf(t);
   // The next CUE track starts where this one ends, so let the file run on without a gap.
   const runsOn = els.player.src === src && last.end != null && Math.abs(last.end - clip.start) < 0.1 && Math.abs(els.player.currentTime - clip.start) < 0.5;
-  if (els.player.src !== src) els.player.src = src;
-  if (!runsOn) els.player.currentTime = clip.start;
+  // Load even when it is the same file: seeking a finished one back and playing it can leave
+  // WebKit stuck at 0:00. A CUE track further in waits for the metadata before it seeks.
+  if (!runsOn) {
+    els.player.src = src;
+    const { start } = clip;
+    if (start) els.player.addEventListener("loadedmetadata", () => clip.start === start && (els.player.currentTime = start), { once: true });
+  }
   els.now.textContent = [t.title || "Untitled", t.artist].filter(Boolean).join(" · ");
   els.playBtn.disabled = els.seek.disabled = els.prevBtn.disabled = false;
   els.nextBtn.disabled = at >= queue.length - 1;
@@ -699,6 +704,11 @@ function closeAlbum() {
   resetTracks();
 }
 els.albumsBack.addEventListener("click", () => {
+  if (searching) {
+    els.query.value = "";
+    searching = false;
+    return setBrowse("albums");
+  }
   closeAlbum();
   els.albums.querySelector("button")?.focus();
 });

@@ -38,12 +38,17 @@ Crate is not signed by Apple yet, so macOS blocks it the first time:
 
 ## Features
 
-- **Library**: browse by artist, album and track, or by folder. Fast search across titles, artists and albums.
+- **Library**: browse by artist, by a grid of album covers, by track, or by folder. Fast search across titles, artists and albums.
 - **Tags**: edit one track or many at once. Add any field you need: lyrics, composer, label and more. File details are shown as you select.
+- **Cleanup**: lists of tracks with no artist, album, year, genre, track number or cover, and likely duplicates.
+- **Batch fixes**: read tags from file names, match any set of tracks to MusicBrainz, or number tracks in order.
+- **Undo**: take back the last 20 tag saves.
+- **Sort and filter**: click a column to sort. Filter by format and genre.
 - **Covers**: drop an image on the cover to set it. One change can cover the whole album.
 - **CUE sheets**: albums stored as one file with a `.cue` sheet show up as separate tracks.
 - **Playlists**: create, rename and fill playlists from the library or by search.
-- **Preview**: play tracks in the app with a seek bar and volume.
+- **Preview**: play tracks in the app. The list you start from plays on.
+- **Keyboard**: a full menu bar with shortcuts. Press ⌘/ to see them all.
 - **Sync**: see what will be added, replaced and removed before anything touches the card. Nothing is deleted without asking.
 - **Import**: copy songs that are only on the card back into your library.
 - **Light and dark**: follows your system.

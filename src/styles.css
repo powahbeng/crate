@@ -355,7 +355,7 @@ dialog input::placeholder { font-style: italic; }
 .pl-add[open] { display: flex; flex-direction: column; max-height: 40vh; }
 .pl-add .find { margin: 0 12px 8px; }
 .side-trees { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-top: 16px; padding-top: 8px; border-top: 1px solid var(--line); overflow-y: auto; }
-.side { display: flex; flex-direction: column; min-height: 0; }
+.side { flex: none; display: flex; flex-direction: column; }
 .side + .side { margin-top: 8px; }
 /* Section headings match the nav links above: same size, icon and row height. */
 .side > summary {
@@ -452,8 +452,9 @@ body:not([data-view="library"]), body[data-dock="off"] { grid-template-areas: "n
 .panes[data-browse="albums"][data-covers] { grid-template-columns: minmax(0, 1fr); }
 .panes[data-browse="albums"][data-covers] > :is(#tracks-pane, .split), .panes:is([data-covers], :not([data-browse="albums"])) #albums-back { display: none; }
 .panes[data-browse="albums"][data-covers] #albums { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); align-content: start; gap: 8px; }
+/* Skipped rendering leaves the list blank in WebKit when the grid turns into a list. */
+#albums .row { content-visibility: visible; }
 .panes[data-covers] #albums .empty { grid-column: 1 / -1; }
-.panes[data-browse="albums"][data-covers] #albums .row { contain-intrinsic-size: auto 210px; }
 .panes[data-browse="albums"][data-covers] #albums .pick { flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; }
 .panes[data-browse="albums"][data-covers] #albums .cover { width: 100%; height: auto; aspect-ratio: 1; border-radius: 6px; }
 .panes[data-browse="albums"][data-covers] #albums :is(.name, .meta) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -639,6 +640,9 @@ body:not([data-dock="top"]) #edit-form .fields:not(#extra-fields) > .field:not(:
 .keys dl { margin: 0; }
 .keys dl div { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
 .keys dd { margin: 0; color: var(--muted); white-space: nowrap; }
+
+/* Only the view on screen shows its open row in the sidebar. */
+body:not([data-view="library"]) :is(#issues, #tree) [aria-pressed="true"], body:not([data-view="playlists"]) #pl-list [aria-pressed="true"] { background: none; font-weight: inherit; }
 
 /* Resize bars between the library panes. */
 .split { position: relative; cursor: col-resize; touch-action: none; }
