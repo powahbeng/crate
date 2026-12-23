@@ -199,8 +199,12 @@ async function saveTags(items, out = els.error) {
 
 async function undoTags() {
   if (dirty.size || coverChange || gridEdits.size) return say("Save or revert your open edits first, then undo.");
+  // A second click while this runs would take back the save before it as well.
+  if (els.undo.disabled) return;
+  els.undo.disabled = true;
   clearError();
   const done = await call("undo_tags");
+  els.undo.disabled = false;
   if (!done) return;
   if (done.failures.length) showError(done.failures.map((f) => `${baseName(f.path)}: ${f.error}`).join("\n"));
   await refresh();
@@ -351,6 +355,8 @@ const SORT = {
 };
 const { compare } = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
+const byPath = (a, b) => compare(a.path, b.path);
+
 function sorted(list) {
   if (!sort.by) return list;
   const get = SORT[sort.by] ?? ((t) => t[sort.by]);
@@ -369,7 +375,8 @@ function fillFilter(select, all, values) {
   const keep = names.includes(select.value) ? select.value : "";
   select.replaceChildren(Object.assign(el("option", "", all), { value: "" }), ...names.map((n) => el("option", "", n)));
   select.value = keep;
-  select.hidden = names.length < 2;
+  // Stays while it filters, or there would be no way to switch it off.
+  select.hidden = names.length < 2 && !keep;
 }
 
 function renderTracks(list, artists) {
@@ -499,6 +506,8 @@ const clock = (s) => fmtTime(Math.max(0, s) * 1000) || "0:00";
 
 let queue = [];
 let at = -1;
+// Only a playback error is cleared by the next track; other errors stay until they are read.
+let playFailed = false;
 
 function playFrom(list, i) {
   if (!list[i]) return;
@@ -514,7 +523,8 @@ const clipOf = (t) => {
 
 function play() {
   const t = queue[at];
-  clearError();
+  if (playFailed) clearError();
+  playFailed = false;
   const src = new URL(convertFileSrc(t.audio_path ?? t.path), location.href).href;
   const last = clip;
   clip = clipOf(t);
@@ -538,6 +548,7 @@ function play() {
   els.player.play().catch((err) => {
     // Skipping on before a track has loaded is not an error.
     if (err.name === "AbortError") return;
+    playFailed = true;
     showError(err.name === "NotSupportedError" ? `Crate can't play this ${format(t)} file.` : `play: ${err}`);
   });
 }
@@ -640,9 +651,12 @@ async function selectAlbum(name) {
   picked.albums = new Set([albumKey(artist, name)]);
   clearError();
   markRows();
-  if (searching) return;
+  if (!searching) await loadAlbum();
+}
+
+async function loadAlbum() {
   const id = ++seq.tracks;
-  const list = await call("list_tracks", { artist, album: name });
+  const list = await call("list_tracks", { artist, album });
   if (!list || id !== seq.tracks || searching) return;
   renderTracks(list, false);
 }
@@ -763,7 +777,7 @@ async function showBrowse() {
     setAlbumGrid(false);
   });
   markRows();
-  if (album != null) selectAlbum(album);
+  if (album != null) await loadAlbum();
 }
 
 for (const b of document.querySelectorAll("button[data-browse]")) b.addEventListener("click", () => setBrowse(b.dataset.browse));
@@ -792,10 +806,7 @@ async function restoreAlbumView() {
   if (albums && !searching) renderAlbums(albums);
   markRows();
   if (album == null) return resetTracks();
-  const id = ++seq.tracks;
-  const list = await call("list_tracks", { artist, album });
-  if (!list || id !== seq.tracks || searching) return;
-  renderTracks(list, false);
+  await loadAlbum();
 }
 
 let timer;
@@ -889,6 +900,8 @@ async function openSide(it) {
   const list = await call(it.cmd, it.args);
   if (!list || id !== seq.tracks || side !== it) return;
   scope = "tracks";
+  // Track 2 before track 10. Duplicates keep their order, twins side by side.
+  if (it.key !== "issue:duplicate") list.sort(byPath);
   renderTracks(list, true);
 }
 
@@ -1016,7 +1029,8 @@ try {
 let panelSeq = 0;
 let asking = false;
 
-const samePaths = (a, b) => a.length === b.length && a.every((p, i) => p === b[i]);
+// Order doesn't count: sorting the list must not look like a new selection.
+const samePaths = (a, b) => a.length === b.length && new Set([...a, ...b]).size === a.length;
 
 // Shared value, or "Mixed" when tracks differ. Only touched fields are ever written.
 function fill(input, values) {
@@ -1164,11 +1178,15 @@ async function loadPanel(force = false) {
     asking = true;
     const drop = await window.__TAURI__.dialog.ask("Discard unsaved tag changes?", { kind: "warning" });
     asking = false;
-    // Go back to the edited tracks if they are still on screen.
-    if (!drop && editPaths.every((p) => shown.some((t) => t.path === p))) {
-      selected.clear();
-      for (const p of editPaths) selected.add(p);
-      return syncSelection();
+    if (!drop) {
+      // Go back to the edited tracks, or keep the panel on them when the list no longer has them.
+      if (editPaths.every((p) => shown.some((t) => t.path === p))) {
+        selected.clear();
+        for (const p of editPaths) selected.add(p);
+        return syncSelection();
+      }
+      els.editCount.textContent = `${plural(editPaths.length, "track")}, not in this list`;
+      return;
     }
   }
   const sel = shown.filter((t) => selected.has(t.path));
@@ -1433,10 +1451,17 @@ els.gridRevert.addEventListener("click", () => {
 els.gridSave.addEventListener("click", async () => {
   els.gridSave.disabled = true;
   clearError();
-  const failed = await saveTags([...gridEdits].map(([path, edits]) => ({ path, edits })));
+  const items = [...gridEdits].map(([path, edits]) => ({ path, edits: { ...edits } }));
+  const failed = await saveTags(items);
   if (!failed) return gridCount();
   const keep = new Set(failed.map((f) => f.path));
-  for (const path of [...gridEdits.keys()]) if (!keep.has(path)) gridEdits.delete(path);
+  for (const { path, edits } of items) {
+    const open = gridEdits.get(path);
+    if (keep.has(path) || !open) continue;
+    // Anything typed while saving is still open.
+    for (const f in edits) if (open[f] === edits[f]) delete open[f];
+    if (!Object.keys(open).length) gridEdits.delete(path);
+  }
   await refresh();
   gridCount();
 });
@@ -1779,16 +1804,6 @@ let matchBusy = false;
 let matchSeq = 0;
 let matchRows = [];
 
-const dirOf = (p) => p.slice(0, Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")));
-
-// Album folder for cover.jpg: the shared dir, or the parent when tracks sit in disc subfolders.
-// Anything messier falls back to the first track's dir, never a broader one.
-function coverDir(paths) {
-  const dirs = [...new Set(paths.map(dirOf))];
-  if (dirs.length === 1) return dirs[0];
-  const parents = new Set(dirs.map(dirOf));
-  return parents.size === 1 && !parents.has("") ? [...parents][0] : dirs[0];
-}
 const base = (p) => p.slice(Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")) + 1);
 
 function setMatchBusy(on) {
@@ -1829,6 +1844,8 @@ async function openMatch() {
   const by = same((t) => t.album_artist || t.artist);
   const name = same((t) => t.album);
   if (by && name) matchTracks = (await call("list_tracks", { artist: by, album: name })) ?? matchTracks;
+  // Without track numbers the backend pairs by position, so use file order, not the list's sorting.
+  if (matchTracks.some((t) => t.track_no == null)) matchTracks.sort(byPath);
   resetMatch();
   els.matchArtist.value = by;
   els.matchAlbum.value = name;
@@ -1961,7 +1978,7 @@ els.matchApply.addEventListener("click", async () => {
     // Tags are written by now: any cover failure is a note, never a failed apply.
     let image;
     try {
-      image = await invoke("fetch_cover", { releaseMbid: matchMbid, destDir: coverDir(paths) });
+      image = await invoke("fetch_cover", { releaseMbid: matchMbid, paths });
     } catch (err) {
       note = `Tags written. Cover skipped: ${err}`;
     }

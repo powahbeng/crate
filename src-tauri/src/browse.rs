@@ -215,6 +215,14 @@ fn folder_tracks(conn: &Connection, dir: &str) -> Result<Vec<Track>, String> {
     rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
 }
 
+// Paths of the tracks in `dir` and below.
+pub fn paths_in(conn: &Connection, dir: &str) -> Result<Vec<String>, String> {
+    Ok(folder_tracks(conn, dir)?
+        .into_iter()
+        .map(|t| t.path)
+        .collect())
+}
+
 // Library rows for the given paths, in order; None where a path is not in the library.
 fn lookup(conn: &Connection, paths: &[String]) -> Result<Vec<Option<Track>>, String> {
     let mut stmt = conn

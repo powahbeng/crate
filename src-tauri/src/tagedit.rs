@@ -4,6 +4,7 @@ use lofty::id3::v2::Id3v2Tag;
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::prelude::*;
 use lofty::read_from_path;
+use lofty::tag::items::UNKNOWN_LANGUAGE;
 use lofty::tag::{ItemValue, Tag, TagItem, TagType};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -142,7 +143,13 @@ fn apply_edits(tag: &mut Tag, edits: &TagEdits, nums: &Numbers) {
         }
     }
     match nums.year {
-        Some(Some(n)) => tag.set_year(n),
+        Some(Some(n)) => {
+            // A file can have both; set_year then changes only the date, but the year is read first.
+            if tag.get(&ItemKey::Year).is_some() {
+                tag.insert_text(ItemKey::Year, n.to_string());
+            }
+            tag.set_year(n);
+        }
         Some(None) => tag.remove_year(),
         None => {}
     }
@@ -280,7 +287,42 @@ pub struct Failure {
 }
 
 // Old values by field name. A field can hold several values (two ARTIST tags), so keep them all.
-type Was = BTreeMap<String, Vec<String>>;
+type Was = BTreeMap<String, Vec<OldValue>>;
+
+// Plain text, or a comment or lyrics frame with the language and description that ID3v2 needs.
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(untagged)]
+enum OldValue {
+    Text(String),
+    Frame(String, [u8; 3], String),
+}
+
+impl OldValue {
+    fn of(item: &TagItem) -> Option<Self> {
+        let text = item.value().text()?.to_owned();
+        let plain = item.description().is_empty() && *item.lang() == UNKNOWN_LANGUAGE;
+        Some(if plain {
+            Self::Text(text)
+        } else {
+            Self::Frame(text, *item.lang(), item.description().to_owned())
+        })
+    }
+
+    fn text(&self) -> &str {
+        match self {
+            Self::Text(t) | Self::Frame(t, ..) => t,
+        }
+    }
+
+    fn item(&self, key: ItemKey) -> TagItem {
+        let mut item = TagItem::new(key, ItemValue::Text(self.text().to_owned()));
+        if let Self::Frame(_, lang, description) = self {
+            item.set_lang(*lang);
+            item.set_description(description.clone());
+        }
+        item
+    }
+}
 
 const UNDO_STEPS: i64 = 20;
 
@@ -340,7 +382,7 @@ fn values_now(path: &str, edits: &TagEdits) -> Result<Was, String> {
                     "genre" => sheet.genre.clone(),
                     _ => return None,
                 };
-                Some((f.to_owned(), v.into_iter().collect()))
+                Some((f.to_owned(), v.into_iter().map(OldValue::Text).collect()))
             })
             .collect());
     }
@@ -350,7 +392,7 @@ fn values_now(path: &str, edits: &TagEdits) -> Result<Was, String> {
         .map(|f| {
             let key = undo_key(f)?;
             let values = file.primary_tag().map_or_else(Vec::new, |t| {
-                t.get_strings(&key).map(str::to_owned).collect()
+                t.get_items(&key).filter_map(OldValue::of).collect()
             });
             Ok((f.to_owned(), values))
         })
@@ -413,7 +455,10 @@ fn write_all(db: &Connection, root: &Path, items: &[TagWrite]) -> Result<Vec<Fai
 
 fn restore(db: &Connection, path: &str, was: &Was) -> Result<(), String> {
     if crate::cue::split_track_path(path).is_some() {
-        let one = |f: &str| was.get(f).map(|v| v.first().cloned().unwrap_or_default());
+        let one = |f: &str| {
+            was.get(f)
+                .map(|v| v.first().map_or("", OldValue::text).to_owned())
+        };
         let edits = TagEdits {
             title: one("title"),
             artist: one("artist"),
@@ -437,7 +482,7 @@ fn restore(db: &Connection, path: &str, was: &Was) -> Result<(), String> {
         for (key, values) in old {
             tag.remove_key(&key);
             for v in values {
-                tag.push(TagItem::new(key.clone(), ItemValue::Text(v.clone())));
+                tag.push(v.item(key.clone()));
             }
         }
     })?;
@@ -1225,6 +1270,65 @@ mod tests {
             assert!(read("/m/a.mp3", bad).is_err(), "{bad}");
         }
         assert!(read("/other/a.mp3", "%{title}").is_err());
+    }
+
+    #[test]
+    fn undo_keeps_comment_language_and_description() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = test_db();
+        let path = mp3(dir.path(), "a.mp3", false, Some("A"));
+        write_with(&path, |tag| {
+            for (text, lang, about) in [("My note", *b"eng", ""), ("0000AAAA", *b"eng", "iTunNORM")]
+            {
+                tag.push(OldValue::Frame(text.into(), lang, about.into()).item(ItemKey::Comment));
+            }
+        })
+        .expect("seed");
+        let comments = || {
+            let file = read_from_path(&path).expect("read");
+            let tag = file.primary_tag().expect("tag");
+            let mut all: Vec<_> = tag
+                .get_items(&ItemKey::Comment)
+                .map(|i| {
+                    let text = i.value().text().unwrap_or_default().to_owned();
+                    (text, *i.lang(), i.description().to_owned())
+                })
+                .collect();
+            all.sort();
+            all
+        };
+        let before = comments();
+        assert_eq!(before.len(), 2);
+        let p = add(&db, &path);
+        let mut edits = TagEdits::default();
+        edits.extra.insert("comment".into(), "New".into());
+        write_same(&db, dir.path(), &[p], &edits).expect("write");
+        assert_ne!(comments(), before);
+        assert_eq!(undo_last(&db, dir.path()).expect("undo").count, 1);
+        assert_eq!(comments(), before);
+    }
+
+    #[test]
+    fn a_year_edit_shows_when_the_file_has_year_and_date() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = test_db();
+        let path = flac(dir.path(), "a.flac");
+        write_with(&path, |tag| {
+            tag.insert_text(ItemKey::Year, "1999".into());
+            tag.insert_text(ItemKey::RecordingDate, "1999-05-04".into());
+        })
+        .expect("seed");
+        let p = add(&db, &path);
+        let edits = TagEdits {
+            year: Some("2001".into()),
+            ..Default::default()
+        };
+        write_same(&db, dir.path(), &[p], &edits).expect("write");
+        let year: i64 = db
+            .query_row("SELECT year FROM tracks", [], |r| r.get(0))
+            .expect("year");
+        assert_eq!(year, 2001);
+        assert_eq!(stored(&path), ["2001-05-04"]);
     }
 
     #[test]

@@ -373,19 +373,54 @@ fn write_cover(dir: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+// The folder that holds these tracks and nothing else: their own, or the parent of disc folders.
+// None when other music shares it, since a cover.jpg there would show on that music too.
+fn album_folder(
+    db: &rusqlite::Connection,
+    root: &Path,
+    paths: &[String],
+) -> Result<Option<PathBuf>, String> {
+    let mut dirs = std::collections::BTreeSet::new();
+    for path in paths {
+        check_path(root, path)?;
+        dirs.extend(Path::new(path).parent());
+    }
+    let parents: std::collections::BTreeSet<_> = dirs.iter().filter_map(|d| d.parent()).collect();
+    let dir = match (dirs.len(), parents.len()) {
+        (1, _) => dirs.first(),
+        (_, 1) => parents.first(),
+        _ => None,
+    };
+    let Some(dir) = dir.filter(|d| **d != root && d.starts_with(root)) else {
+        return Ok(None);
+    };
+    let ours: std::collections::HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let alone = crate::browse::paths_in(db, &dir.to_string_lossy())?
+        .iter()
+        .all(|p| ours.contains(p.as_str()));
+    Ok(alone.then(|| dir.to_path_buf()))
+}
+
 #[tauri::command]
 pub async fn fetch_cover(
     app: tauri::AppHandle,
     release_mbid: String,
-    dest_dir: String,
+    paths: Vec<String>,
 ) -> Result<String, String> {
-    blocking(app, move |_, root| {
-        check_path(root, &dest_dir)?;
-        let dir = Path::new(&dest_dir);
-        if !dir.is_dir() {
-            return Err(format!("{dest_dir}: not a directory"));
-        }
-        let path = write_cover(dir, &fetch_front_cover(&release_mbid)?)?;
+    use tauri::Manager;
+    let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    blocking(app, move |db, root| {
+        let bytes = fetch_front_cover(&release_mbid)?;
+        let dir = match album_folder(db, root, &paths)? {
+            Some(dir) => dir,
+            // Loose tracks: the image is only embedded, so keep it with the cached covers.
+            None => {
+                let dir = cache.join("covers").join(&release_mbid);
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                dir
+            }
+        };
+        let path = write_cover(&dir, &bytes)?;
         Ok(path.to_string_lossy().into_owned())
     })
     .await
@@ -706,6 +741,37 @@ mod tests {
         write_cover(dir.path(), b"second").expect("overwrite");
         assert_eq!(std::fs::read(&path).expect("read"), b"second");
         assert_eq!(std::fs::read_dir(dir.path()).expect("ls").count(), 1);
+    }
+
+    #[test]
+    fn cover_file_only_goes_where_the_album_is_alone() {
+        let db = crate::open_db(Path::new(":memory:")).expect("db");
+        for p in [
+            "/m/LP/CD1/1.mp3",
+            "/m/LP/CD2/1.mp3",
+            "/m/Mix/a.mp3",
+            "/m/Mix/b.mp3",
+            "/m/loose.mp3",
+        ] {
+            db.execute(
+                "INSERT INTO tracks (path, size, mtime) VALUES (?1, 0, 0)",
+                [p],
+            )
+            .expect("insert");
+        }
+        let dir = |paths: &[&str]| {
+            let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+            album_folder(&db, Path::new("/m"), &paths)
+        };
+        let lp = Some(PathBuf::from("/m/LP"));
+        assert_eq!(dir(&["/m/LP/CD1/1.mp3", "/m/LP/CD2/1.mp3"]), Ok(lp));
+        let mix = Some(PathBuf::from("/m/Mix"));
+        assert_eq!(dir(&["/m/Mix/a.mp3", "/m/Mix/b.mp3"]), Ok(mix));
+        // Shares its folder, sits in the library folder itself, or spans two albums.
+        assert_eq!(dir(&["/m/Mix/a.mp3"]), Ok(None));
+        assert_eq!(dir(&["/m/loose.mp3"]), Ok(None));
+        assert_eq!(dir(&["/m/Mix/a.mp3", "/m/LP/CD1/1.mp3"]), Ok(None));
+        assert!(dir(&["/other/a.mp3"]).is_err());
     }
 
     fn local(nums: &[Option<i64>]) -> Vec<(String, TrackInput)> {
