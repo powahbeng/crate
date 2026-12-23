@@ -772,6 +772,146 @@ fn target(root: &Path, pattern: &str, row: &Row, from: &Path) -> Result<PathBuf,
     Ok(segments.iter().fold(root.to_path_buf(), |p, s| p.join(s)))
 }
 
+// A pattern piece: text that must be there, or a field to read.
+enum Piece {
+    Text(String),
+    Field(String),
+}
+
+fn pieces(segment: &str) -> Result<Vec<Piece>, String> {
+    let mut out = Vec::new();
+    let mut rest = segment;
+    while let Some(i) = rest.find("%{") {
+        if i > 0 {
+            out.push(Piece::Text(rest[..i].to_owned()));
+        } else if matches!(out.last(), Some(Piece::Field(_))) {
+            return Err("pattern needs some text between two fields".to_owned());
+        }
+        let after = &rest[i + 2..];
+        let end = after.find('}').ok_or("unclosed %{ in pattern")?;
+        let name = &after[..end];
+        if ![
+            "albumartist",
+            "artist",
+            "album",
+            "title",
+            "year",
+            "track",
+            "disc",
+            "genre",
+        ]
+        .contains(&name)
+        {
+            return Err(format!("unknown field %{{{name}}} in pattern"));
+        }
+        out.push(Piece::Field(name.to_owned()));
+        rest = &after[end + 1..];
+    }
+    if !rest.is_empty() {
+        out.push(Piece::Text(rest.to_owned()));
+    }
+    Ok(out)
+}
+
+// Reads `text` along the pieces. A field ends at the first place that lets the rest fit, so
+// "%{artist} - %{title}" reads "A - B - C" as A and "B - C".
+fn read_pieces(pieces: &[Piece], text: &str, out: &mut Vec<(String, String)>) -> bool {
+    match pieces {
+        [] => text.is_empty(),
+        [Piece::Text(t), rest @ ..] => text
+            .strip_prefix(t.as_str())
+            .is_some_and(|left| read_pieces(rest, left, out)),
+        [Piece::Field(name), rest @ ..] => {
+            let ends: Vec<usize> = match rest.first() {
+                Some(Piece::Text(t)) => text.match_indices(t.as_str()).map(|(i, _)| i).collect(),
+                _ => vec![text.len()],
+            };
+            ends.into_iter().any(|end| {
+                let value = text[..end].trim();
+                let number = matches!(name.as_str(), "track" | "disc" | "year");
+                if value.is_empty() || (number && value.parse::<u32>().is_err()) {
+                    return false;
+                }
+                let had = out.len();
+                out.push((name.clone(), value.to_owned()));
+                let fits = read_pieces(rest, &text[end..], out);
+                if !fits {
+                    out.truncate(had);
+                }
+                fits
+            })
+        }
+    }
+}
+
+// Tags read from a file's name and folders, the reverse of renaming. None when it doesn't fit.
+fn tags_from_name(rel: &Path, pattern: &[Vec<Piece>]) -> Option<TagEdits> {
+    let rel = rel.with_extension("");
+    let parts: Vec<_> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect();
+    let mut found = Vec::new();
+    let from = parts.len().checked_sub(pattern.len())?;
+    for (segment, part) in pattern.iter().zip(&parts[from..]) {
+        if !read_pieces(segment, part, &mut found) {
+            return None;
+        }
+    }
+    let mut edits = TagEdits::default();
+    for (name, value) in found {
+        // "01" is stored as 1, like the tag panel does.
+        let plain = value.parse::<u32>().map(|n| n.to_string());
+        match name.as_str() {
+            "albumartist" => edits.album_artist = Some(value),
+            "artist" => edits.artist = Some(value),
+            "album" => edits.album = Some(value),
+            "title" => edits.title = Some(value),
+            "genre" => edits.genre = Some(value),
+            "year" => edits.year = plain.ok(),
+            "track" => edits.track_no = plain.ok(),
+            _ => edits.disc_no = plain.ok(),
+        }
+    }
+    Some(edits)
+}
+
+#[derive(Serialize, Debug)]
+pub struct NameTags {
+    path: String,
+    edits: Option<TagEdits>,
+}
+
+fn names_to_tags(root: &Path, paths: &[String], pattern: &str) -> Result<Vec<NameTags>, String> {
+    let pattern = pattern
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(pieces)
+        .collect::<Result<Vec<_>, _>>()?;
+    if pattern.is_empty() {
+        return Err("pattern is empty".to_owned());
+    }
+    paths
+        .iter()
+        .map(|path| {
+            check_path(root, path)?;
+            // Only the part below the library folder, so its own name is never read as a tag.
+            let rel = Path::new(path)
+                .strip_prefix(root)
+                .map_err(|e| e.to_string())?;
+            let cue = crate::cue::split_track_path(path).is_some();
+            Ok(NameTags {
+                path: path.clone(),
+                edits: if cue {
+                    None
+                } else {
+                    tags_from_name(rel, &pattern)
+                },
+            })
+        })
+        .collect()
+}
+
 fn same_file(a: &Path, b: &Path) -> bool {
     matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
@@ -941,6 +1081,15 @@ pub async fn set_cover(
 }
 
 #[tauri::command]
+pub async fn tags_from_names(
+    app: tauri::AppHandle,
+    paths: Vec<String>,
+    pattern: String,
+) -> Result<Vec<NameTags>, String> {
+    blocking(app, move |_, root| names_to_tags(root, &paths, &pattern)).await
+}
+
+#[tauri::command]
 pub async fn preview_rename(
     app: tauri::AppHandle,
     paths: Vec<String>,
@@ -1038,6 +1187,44 @@ mod tests {
         assert_eq!(undo_last(&db, dir.path()).expect("undo").count, 1);
         assert_eq!(stored(&path), before);
         assert_eq!(undo_last(&db, dir.path()).expect("undo").count, 0);
+    }
+
+    #[test]
+    fn file_names_become_tags() {
+        let read = |path: &str, pattern: &str| {
+            names_to_tags(Path::new("/m"), &[path.to_owned()], pattern)
+                .map(|mut v| v.remove(0).edits)
+        };
+        let t = read(
+            "/m/Band/LP (1999)/01. A - B.flac",
+            "%{artist}/%{album} (%{year})/%{track}. %{title}",
+        )
+        .expect("pattern")
+        .expect("fits");
+        assert_eq!(t.artist.as_deref(), Some("Band"));
+        assert_eq!(t.album.as_deref(), Some("LP"));
+        assert_eq!(t.year.as_deref(), Some("1999"));
+        assert_eq!(t.track_no.as_deref(), Some("1"));
+        assert_eq!(t.title.as_deref(), Some("A - B"));
+        assert!(t.genre.is_none());
+
+        let t = read("/m/x/A - B - C.mp3", "%{artist} - %{title}").expect("pattern");
+        assert_eq!(t.expect("fits").title.as_deref(), Some("B - C"));
+        // Not a number, too few folders (the library folder is not one), and CUE tracks.
+        assert!(
+            read("/m/Intro.mp3", "%{track} %{title}")
+                .expect("p")
+                .is_none()
+        );
+        assert!(read("/m/A.mp3", "%{artist}/%{title}").expect("p").is_none());
+        assert!(read("/m/a.cue#01", "%{title}").expect("p").is_none());
+        // Names with dots keep everything before the real extension; text outside ASCII is fine.
+        let t = read("/m/Björk - Jóga vol.2.mp3", "%{artist} - %{title}").expect("p");
+        assert_eq!(t.expect("fits").title.as_deref(), Some("Jóga vol.2"));
+        for bad in ["", "%{nope}", "%{title", "%{track}%{title}"] {
+            assert!(read("/m/a.mp3", bad).is_err(), "{bad}");
+        }
+        assert!(read("/other/a.mp3", "%{title}").is_err());
     }
 
     #[test]

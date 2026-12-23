@@ -260,11 +260,12 @@ fn lucene_phrase(s: &str) -> String {
 }
 
 fn search_query(input: &AlbumInput) -> String {
-    let mut q = format!("release:{}", lucene_phrase(&input.album));
-    if !input.artist.trim().is_empty() {
-        q.push_str(&format!(" AND artist:{}", lucene_phrase(&input.artist)));
-    }
-    q
+    [("release", &input.album), ("artist", &input.artist)]
+        .iter()
+        .filter(|(_, v)| !v.trim().is_empty())
+        .map(|(k, v)| format!("{k}:{}", lucene_phrase(v)))
+        .collect::<Vec<_>>()
+        .join(" AND ")
 }
 
 fn user_agent() -> String {
@@ -393,15 +394,27 @@ pub async fn fetch_cover(
 #[tauri::command]
 pub async fn match_album(
     app: tauri::AppHandle,
+    paths: Vec<String>,
     artist: String,
     album: String,
 ) -> Result<Vec<MatchCandidate>, String> {
-    let conn = crate::open_db(&crate::db_path(&app)?)?;
-    let input = crate::browse::album_input(&conn, &artist, &album)?;
-    drop(conn);
-    if input.tracks.is_empty() {
-        return Err("album has no tracks".to_owned());
+    if artist.trim().is_empty() && album.trim().is_empty() {
+        return Err("type an artist or an album to search for".to_owned());
     }
+    let conn = crate::open_db(&crate::db_path(&app)?)?;
+    let tracks: Vec<TrackInput> = crate::browse::match_rows(&conn, &paths)?
+        .into_iter()
+        .map(|(_, t)| t)
+        .collect();
+    drop(conn);
+    if tracks.is_empty() {
+        return Err("no tracks to match".to_owned());
+    }
+    let input = AlbumInput {
+        artist,
+        album,
+        tracks,
+    };
     tauri::async_runtime::spawn_blocking(move || search_releases(&input))
         .await
         .map_err(|e| e.to_string())?
@@ -526,15 +539,14 @@ pub struct ProposedTrack {
 #[tauri::command]
 pub async fn release_tags(
     app: tauri::AppHandle,
-    artist: String,
-    album: String,
+    paths: Vec<String>,
     release_mbid: String,
 ) -> Result<Vec<ProposedTrack>, String> {
     let conn = crate::open_db(&crate::db_path(&app)?)?;
-    let local = crate::browse::album_rows(&conn, &artist, &album)?;
+    let local = crate::browse::match_rows(&conn, &paths)?;
     drop(conn);
     if local.is_empty() {
-        return Err("album has no tracks".to_owned());
+        return Err("no tracks to match".to_owned());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let release = fetch_release(&release_mbid)?;

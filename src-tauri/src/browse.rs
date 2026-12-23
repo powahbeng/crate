@@ -1,4 +1,4 @@
-use crate::mb::{AlbumInput, TrackInput};
+use crate::mb::TrackInput;
 use rusqlite::{Connection, params};
 use serde::Serialize;
 
@@ -136,14 +136,14 @@ fn tracks(conn: &Connection, artist: &str, album: &str) -> Result<Vec<Track>, St
     rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
 }
 
-// Paths + match inputs for an album, via `tracks` so MusicBrainz sees the same album as the browse view.
-pub fn album_rows(
+// Paths and match inputs for the given tracks, in order.
+pub fn match_rows(
     conn: &Connection,
-    artist: &str,
-    album: &str,
+    paths: &[String],
 ) -> Result<Vec<(String, TrackInput)>, String> {
-    Ok(tracks(conn, artist, album)?
+    Ok(lookup(conn, paths)?
         .into_iter()
+        .flatten()
         .map(|t| {
             (
                 t.path,
@@ -155,17 +155,6 @@ pub fn album_rows(
             )
         })
         .collect())
-}
-
-pub fn album_input(conn: &Connection, artist: &str, album: &str) -> Result<AlbumInput, String> {
-    Ok(AlbumInput {
-        artist: artist.to_owned(),
-        album: album.to_owned(),
-        tracks: album_rows(conn, artist, album)?
-            .into_iter()
-            .map(|(_, t)| t)
-            .collect(),
-    })
 }
 
 // Each word becomes a quoted prefix term, so user input can't hit FTS5 syntax.
@@ -258,6 +247,73 @@ pub fn list_folders(app: tauri::AppHandle) -> Result<Vec<(String, i64)>, String>
 #[tauri::command]
 pub fn list_folder_tracks(app: tauri::AppHandle, dir: String) -> Result<Vec<Track>, String> {
     folder_tracks(&crate::open_db(&crate::db_path(&app)?)?, &dir)
+}
+
+// What the cleanup lists look for: a name for the UI and the rows it covers.
+// Duplicates: same title and artist, lengths within two seconds.
+const ISSUES: [(&str, &str); 7] = [
+    (
+        "artist",
+        "lower(trim(COALESCE(artist, ''))) IN ('', 'unknown', 'unknown artist')",
+    ),
+    (
+        "album",
+        "lower(trim(COALESCE(album, ''))) IN ('', 'unknown', 'unknown album')",
+    ),
+    ("track_no", "track_no IS NULL"),
+    ("year", "year IS NULL"),
+    ("genre", "trim(COALESCE(genre, '')) = ''"),
+    ("cover", "has_cover = 0 AND cover_path IS NULL"),
+    (
+        "duplicate",
+        "id IN (SELECT a.id FROM tracks a JOIN tracks b \
+            ON b.title = a.title COLLATE NOCASE AND b.artist = a.artist COLLATE NOCASE \
+            AND b.id != a.id AND abs(b.duration_ms - a.duration_ms) <= 2000)",
+    ),
+];
+
+// Issue name and track count, only for issues the library has.
+fn issues(conn: &Connection) -> Result<Vec<(String, i64)>, String> {
+    let mut out = Vec::new();
+    for (name, rule) in ISSUES {
+        let n: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM tracks WHERE {rule}"),
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if n > 0 {
+            out.push((name.to_owned(), n));
+        }
+    }
+    Ok(out)
+}
+
+// By path, so files that belong together sit together; duplicates sit next to their twin.
+fn issue_tracks(conn: &Connection, name: &str) -> Result<Vec<Track>, String> {
+    let (_, rule) = ISSUES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .ok_or_else(|| format!("unknown issue: {name}"))?;
+    let order = match name {
+        "duplicate" => "title COLLATE NOCASE, artist COLLATE NOCASE, path",
+        _ => "path COLLATE NOCASE",
+    };
+    let sql = format!("SELECT {TRACK_COLS} FROM tracks WHERE {rule} ORDER BY {order}");
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], track_row).map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_issues(app: tauri::AppHandle) -> Result<Vec<(String, i64)>, String> {
+    issues(&crate::open_db(&crate::db_path(&app)?)?)
+}
+
+#[tauri::command]
+pub fn list_issue_tracks(app: tauri::AppHandle, issue: String) -> Result<Vec<Track>, String> {
+    issue_tracks(&crate::open_db(&crate::db_path(&app)?)?, &issue)
 }
 
 #[derive(Serialize, Debug)]
@@ -502,6 +558,30 @@ mod tests {
             got[2].as_ref().and_then(|t| t.title.as_deref()),
             Some("One")
         );
+        drop(conn);
+        std::fs::remove_file(&path).expect("cleanup");
+    }
+
+    #[test]
+    fn issues_find_untagged_and_duplicate_tracks() {
+        let (conn, path) = db("issues");
+        add(&conn, "/i/1.mp3", "Song", "A", "", "L");
+        add(&conn, "/i/2.mp3", "song", "a", "", "M");
+        add(&conn, "/i/3.mp3", "Song", "A", "", "Live");
+        add(&conn, "/i/4.mp3", "x", "Unknown Artist", "", " ");
+        conn.execute_batch(
+            "UPDATE tracks SET year = 2000, genre = 'Pop', track_no = 1, duration_ms = 1000;
+             UPDATE tracks SET duration_ms = 9000 WHERE path = '/i/3.mp3';
+             UPDATE tracks SET has_cover = 0, cover_path = NULL WHERE path = '/i/1.mp3';",
+        )
+        .expect("update");
+        let got = issues(&conn).expect("issues");
+        let want = [("artist", 1), ("album", 1), ("cover", 1), ("duplicate", 2)];
+        assert_eq!(got, want.map(|(k, n)| (k.to_owned(), n)));
+        for (name, n) in &got {
+            assert_eq!(issue_tracks(&conn, name).expect("tracks").len() as i64, *n);
+        }
+        assert!(issue_tracks(&conn, "nope").is_err());
         drop(conn);
         std::fs::remove_file(&path).expect("cleanup");
     }
