@@ -59,6 +59,8 @@ const els = {
   volume: $("#volume"),
   mute: $("#mute"),
   playBtn: $("#play-btn"),
+  prevBtn: $("#prev-btn"),
+  nextBtn: $("#next-btn"),
   seek: $("#seek"),
   pos: $("#pos"),
   dur: $("#dur"),
@@ -432,6 +434,7 @@ function showTracks(list) {
     }),
   );
   syncSelection();
+  markPlaying();
 }
 
 function selectRange(a, b) {
@@ -477,50 +480,105 @@ els.tracks.addEventListener("keydown", (e) => {
     syncSelection();
   } else if (e.key === "Enter") {
     e.preventDefault();
-    play();
+    playFrom(shown, cur);
   }
 });
 
 els.tracks.addEventListener("dblclick", (e) => {
-  if (e.target.closest("li.track")) play();
+  if (e.target.closest("li.track")) playFrom(shown, cur);
 });
 
-// The bar keeps playing while you browse; only play() changes the track.
+// The bar keeps playing while you browse: the list you started from is the queue.
 // CUE tracks play a slice of the album file: seek to the start, pause at the next track.
 // Our own transport over a bare <audio>, so there is one volume control, and a CUE track's
 // timeline runs from its own start (offset into the album file) to its own end.
 let clip = { start: 0, end: null };
 const clock = (s) => fmtTime(Math.max(0, s) * 1000) || "0:00";
 
-function play(t = shown[cur]) {
-  if (!t) return;
-  els.now.textContent = [t.title || "Untitled", t.artist].filter(Boolean).join(" · ");
-  const src = convertFileSrc(t.audio_path ?? t.path);
-  const start = (t.start_ms ?? 0) / 1000;
-  clip = { start, end: t.audio_path && t.duration_ms ? start + t.duration_ms / 1000 : null };
-  if (els.player.src !== src) els.player.src = src;
-  els.player.currentTime = start;
-  els.playBtn.disabled = els.seek.disabled = false;
-  els.player.play().catch((err) => showError(`play: ${err}`));
+let queue = [];
+let at = -1;
+
+function playFrom(list, i) {
+  if (!list[i]) return;
+  queue = [...list];
+  at = i;
+  play();
 }
+
+const clipOf = (t) => {
+  const start = (t.start_ms ?? 0) / 1000;
+  return { start, end: t.audio_path && t.duration_ms ? start + t.duration_ms / 1000 : null };
+};
+
+function play() {
+  const t = queue[at];
+  clearError();
+  const src = new URL(convertFileSrc(t.audio_path ?? t.path), location.href).href;
+  const last = clip;
+  clip = clipOf(t);
+  // The next CUE track starts where this one ends, so let the file run on without a gap.
+  const runsOn = els.player.src === src && last.end != null && Math.abs(last.end - clip.start) < 0.1 && Math.abs(els.player.currentTime - clip.start) < 0.5;
+  if (els.player.src !== src) els.player.src = src;
+  if (!runsOn) els.player.currentTime = clip.start;
+  els.now.textContent = [t.title || "Untitled", t.artist].filter(Boolean).join(" · ");
+  els.playBtn.disabled = els.seek.disabled = els.prevBtn.disabled = false;
+  els.nextBtn.disabled = at >= queue.length - 1;
+  markPlaying();
+  // Shows in Control Center and makes the media keys skip tracks.
+  if (navigator.mediaSession) {
+    navigator.mediaSession.metadata = new MediaMetadata({ title: t.title ?? "", artist: t.artist ?? "", album: t.album ?? "" });
+  }
+  els.player.play().catch((err) => {
+    // Skipping on before a track has loaded is not an error.
+    if (err.name === "AbortError") return;
+    showError(err.name === "NotSupportedError" ? `Crate can't play this ${format(t)} file.` : `play: ${err}`);
+  });
+}
+
+function skip(by) {
+  if (!queue.length) return;
+  // Back restarts a track that is already under way, like other players do.
+  if (by < 0 && (at === 0 || els.player.currentTime - clip.start > 3)) els.player.currentTime = clip.start;
+  else if (queue[at + by]) {
+    at += by;
+    play();
+  }
+}
+
+// A track finished: go on, or stop at its start when it was the last one.
+function trackEnd() {
+  if (queue[at + 1]) return skip(1);
+  els.player.pause();
+  els.player.currentTime = clip.start;
+}
+
+function markPlaying() {
+  const path = queue[at]?.path;
+  els.tracks.querySelectorAll("li.track").forEach((li, i) => li.classList.toggle("playing", shown[i].path === path));
+  els.plEntries.querySelectorAll("tr[data-i]").forEach((tr) => tr.classList.toggle("playing", plEntries[Number(tr.dataset.i)].path === path));
+}
+
+els.prevBtn.addEventListener("click", () => skip(-1));
+els.nextBtn.addEventListener("click", () => skip(1));
+navigator.mediaSession?.setActionHandler("previoustrack", () => skip(-1));
+navigator.mediaSession?.setActionHandler("nexttrack", () => skip(1));
 
 function showPos() {
   const end = clip.end ?? els.player.duration;
   const len = Number.isFinite(end) ? end - clip.start : 0;
-  const at = els.player.currentTime - clip.start;
+  const now = els.player.currentTime - clip.start;
   els.seek.max = String(Math.max(len, 0.1));
-  if (!els.seek.matches(":active")) els.seek.value = String(Math.max(0, at));
-  els.pos.textContent = clock(at);
+  if (!els.seek.matches(":active")) els.seek.value = String(Math.max(0, now));
+  els.pos.textContent = clock(now);
   els.dur.textContent = clock(len);
 }
 
 els.player.addEventListener("timeupdate", () => {
-  if (clip.end != null && els.player.currentTime >= clip.end) {
-    els.player.pause();
-    els.player.currentTime = clip.start;
-  }
+  if (clip.end != null && els.player.currentTime >= clip.end && !els.player.paused) trackEnd();
   showPos();
 });
+// `ended` is false when timeupdate has already moved on from a CUE track at the end of its file.
+els.player.addEventListener("ended", () => els.player.ended && trackEnd());
 els.player.addEventListener("loadedmetadata", showPos);
 for (const ev of ["play", "pause"]) {
   els.player.addEventListener(ev, () => {
@@ -1445,12 +1503,14 @@ async function numberTracks() {
   if (paths && (await saveTags(paths.map((path, i) => ({ path, edits: { track_no: String(i + 1) } }))))) await afterWrite();
 }
 
-// Play what is picked. One track plays from its place in the list.
-els.barPlay.addEventListener("click", async () => {
+// Play what is picked. One track plays on through the list it sits in.
+async function playPicked() {
+  if (scope === "tracks" && selected.size === 1) return playFrom(shown, shown.findIndex((t) => selected.has(t.path)));
   const paths = await scopePaths();
-  const tracks = paths && (await call("lookup_tracks", { paths: paths.slice(0, 1) }));
-  if (tracks?.[0]) play(tracks[0]);
-});
+  const tracks = paths && (await call("lookup_tracks", { paths }));
+  if (tracks) playFrom(tracks.filter(Boolean), 0);
+}
+els.barPlay.addEventListener("click", playPicked);
 
 async function playlistSubmenu(paths, exclude = null) {
   const names = ((await call("list_playlists")) ?? []).filter((n) => n !== exclude);
@@ -1484,9 +1544,8 @@ async function trackMenu(e) {
   syncSelection();
   const paths = shown.filter((t) => selected.has(t.path)).map((t) => t.path);
   const n = paths.length;
-  const first = li ? shown[Number(li.dataset.i)] : shown.find((t) => selected.has(t.path));
   popMenu([
-    { text: n > 1 ? "Play first" : "Play", action: () => play(first) },
+    { text: n > 1 ? `Play ${n} tracks` : "Play", action: playPicked },
     await playlistSubmenu(paths),
     { item: "Separator" },
     { text: n > 1 ? `Edit tags of ${n} tracks` : "Edit tags", action: () => els.editForm.elements.title.focus() },
@@ -1508,7 +1567,7 @@ for (const [list, kind] of [[els.artists, "artists"], [els.albums, "albums"]]) {
     if (!picked[kind].has(b.dataset.name)) picked[kind] = new Set([b.dataset.name]);
     markRows();
     const paths = await scopePaths();
-    if (paths) popMenu([await playlistSubmenu(paths), { item: "Separator" }, ...tagActions()]);
+    if (paths) popMenu([{ text: "Play", action: playPicked }, await playlistSubmenu(paths), { item: "Separator" }, ...tagActions()]);
   });
 }
 
@@ -1962,6 +2021,7 @@ function plRender() {
   }
   plSync();
   plCount();
+  markPlaying();
 }
 
 function plMark(name) {
@@ -2109,6 +2169,9 @@ els.plEntries.addEventListener("keydown", (e) => {
     plAnchor = j;
     plSync();
     els.plEntries.querySelector(`tr[data-i="${j}"]`)?.focus();
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    plPlay(i);
   } else if (e.key === "Delete" || e.key === "Backspace") {
     e.preventDefault();
     els.plRemove.click();
@@ -2142,6 +2205,12 @@ els.plEntries.addEventListener("dragend", () => {
   for (const r of els.plEntries.querySelectorAll(".drop-before")) r.classList.remove("drop-before");
 });
 
+// Missing songs are left out of the queue.
+function plPlay(i) {
+  const list = plEntries.map((e) => e.track).filter(Boolean);
+  playFrom(list, list.indexOf(plEntries[i].track));
+}
+
 async function plMenu(e) {
   const tr = e.target.closest("tr[data-i]");
   if (!tr && !plSel.size) return;
@@ -2155,7 +2224,7 @@ async function plMenu(e) {
   const picks = [...plSel].sort((a, b) => a - b).map((k) => plEntries[k]);
   const n = picks.length;
   popMenu([
-    { text: "Play", enabled: Boolean(plEntries[i].track), action: () => play(plEntries[i].track) },
+    { text: "Play", enabled: Boolean(plEntries[i].track), action: () => plPlay(i) },
     await playlistSubmenu(picks.map((x) => x.path), plName),
     { item: "Separator" },
     { text: n > 1 ? `Remove ${n} from playlist` : "Remove from playlist", action: () => els.plRemove.click() },
@@ -2166,7 +2235,7 @@ const plArea = els.plTable.closest(".pl-tracks");
 plArea.addEventListener("contextmenu", plMenu);
 plArea.addEventListener("dblclick", (e) => {
   const tr = e.target.closest("tr[data-i]");
-  if (tr) play(plEntries[Number(tr.dataset.i)].track);
+  if (tr) plPlay(Number(tr.dataset.i));
   else plMenu(e);
 });
 

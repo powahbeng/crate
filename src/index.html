@@ -233,7 +233,9 @@
     <footer class="playbar" aria-label="Player">
       <p id="now" class="now">Double-click a track to play it.</p>
       <audio id="player" preload="metadata"></audio>
+      <button id="prev-btn" type="button" class="icon-btn" aria-label="Previous track" title="Previous track" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6v12l-9-6zM6 6v12"/></svg></button>
       <button id="play-btn" type="button" class="icon-btn play" aria-label="Play" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path id="play-shape" d="M8 5v14l11-7z"/></svg></button>
+      <button id="next-btn" type="button" class="icon-btn" aria-label="Next track" title="Next track" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6v12l9-6zM18 6v12"/></svg></button>
       <span id="pos" class="time">0:00</span>
       <input id="seek" class="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Position" disabled />
       <span id="dur" class="time">0:00</span>

@@ -568,6 +568,13 @@ dialog select, .find {
 .icon-btn.play { width: 36px; height: 36px; background: var(--accent); color: var(--panel); }
 .icon-btn.play .icon { fill: currentColor; stroke: none; width: 16px; height: 16px; }
 .icon-btn.play:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 85%, black); }
+.icon-btn:disabled { opacity: 0.35; }
+#prev-btn .icon, #next-btn .icon { fill: currentColor; }
+#prev-btn { margin-right: -10px; }
+#next-btn { margin-left: -10px; }
+.playing .name { color: var(--accent); }
+.playing .no { font-size: 0; }
+.playing .no::after { content: "▶"; color: var(--accent); font-size: 11px; }
 .time { flex: none; min-width: 3.2em; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; text-align: center; }
 .seek { flex: 1; min-width: 0; accent-color: var(--accent); }
 .vol { flex: none; display: flex; align-items: center; gap: 4px; }
