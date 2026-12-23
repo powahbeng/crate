@@ -215,7 +215,29 @@ h2 { margin: 0; padding: 10px 12px; font-size: 13px; color: var(--muted); font-w
 .pick[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .pick[aria-pressed="true"] .name, .pick[aria-pressed="true"] > .grow:only-of-type { font-weight: 600; }
 
-.track { display: flex; align-items: center; gap: 10px; padding: 6px 8px; }
+/* Columns: number, title and time when narrow; the rest once the pane has room. */
+#tracks-pane { container-type: inline-size; }
+.track, .cols { display: grid; grid-template-columns: 2.5em minmax(0, 1fr) 3.5em; align-items: center; gap: 10px; padding: 6px 8px; }
+.cols { flex: none; margin: 0 6px; padding: 0 8px 4px; border-bottom: 1px solid var(--line); }
+.cols[hidden] { display: none; }
+/* Same gutter on both, so headers line up when scrollbars take space. */
+.cols, #tracks { scrollbar-gutter: stable; }
+.cols { overflow: hidden; }
+.far { display: none; }
+.end { text-align: right; }
+@container (min-width: 640px) {
+  .track, .cols { grid-template-columns: 2.5em minmax(0, 2fr) minmax(0, 1.3fr) minmax(0, 1.3fr) 3em minmax(0, 0.8fr) 4em 3.5em; }
+  .far { display: block; }
+  .near { display: none; }
+}
+[data-sort] { min-width: 0; padding: 2px 0; border: 0; color: var(--muted); font-size: 12px; font-weight: 600; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+[data-sort="track_no"]:not(th *), [data-sort].end { text-align: right; }
+[data-sort]:hover:not(:disabled) { background: none; box-shadow: none; color: var(--text); }
+[data-sort]:active:not(:disabled) { background: none; scale: 1; }
+[data-dir="up"], [data-dir="down"] { color: var(--accent); }
+[data-dir="up"]::after { content: " ↑"; }
+[data-dir="down"]::after { content: " ↓"; }
+.tools select { font: inherit; font-size: 12px; max-width: 11em; padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
 .no { min-width: 2.5em; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
 .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .pick > .grow:only-of-type, .row > .grow { overflow-wrap: anywhere; }

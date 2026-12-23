@@ -28,6 +28,10 @@ const els = {
   sendError: $("#send-error"),
   sendOk: $("#send-ok"),
   gridToggle: $("#grid-toggle"),
+  cols: $("#cols"),
+  tracksPane: $("#tracks-pane"),
+  filterFormat: $("#filter-format"),
+  filterGenre: $("#filter-genre"),
   grid: $("#grid"),
   gridRows: $("#grid-rows"),
   gridActions: $("#grid-actions"),
@@ -321,13 +325,85 @@ function syncSelection() {
 }
 
 function resetTracks() {
-  shown = [];
+  shown = loaded = [];
+  loadedKey = "";
+  els.filterFormat.hidden = els.filterGenre.hidden = true;
   selected.clear();
   els.tracks.replaceChildren();
   syncSelection();
 }
 
-function renderTracks(list, withArtist) {
+// The list as loaded; `shown` is what is left of it after filtering, in sorted order.
+let loaded = [];
+let loadedKey = "";
+let withArtist = false;
+let sort = { by: null, down: false };
+
+const format = (t) => (t.audio_path ?? t.path).split(".").pop().toUpperCase();
+const SORT = {
+  format,
+  // Disc first, so a two-disc album stays in playing order.
+  track_no: (t) => (t.track_no == null ? null : (t.disc_no ?? 0) * 10000 + t.track_no),
+};
+const { compare } = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+function sorted(list) {
+  if (!sort.by) return list;
+  const get = SORT[sort.by] ?? ((t) => t[sort.by]);
+  // Tracks without a value stay at the end in both directions.
+  return list
+    .map((t) => [get(t), t])
+    .sort(([a], [b]) => {
+      if (a == null || b == null) return (a == null) - (b == null);
+      return (typeof a === "number" ? a - b : compare(a, b)) * (sort.down ? -1 : 1);
+    })
+    .map(([, t]) => t);
+}
+
+function fillFilter(select, all, values) {
+  const names = [...new Set(values.filter(Boolean))].sort(compare);
+  const keep = names.includes(select.value) ? select.value : "";
+  select.replaceChildren(Object.assign(el("option", "", all), { value: "" }), ...names.map((n) => el("option", "", n)));
+  select.value = keep;
+  select.hidden = names.length < 2;
+}
+
+function renderTracks(list, artists) {
+  // A different list starts unsorted and unfiltered; a reload of the same one keeps both.
+  const key = JSON.stringify([side?.key, browse, searching && els.query.value, artist, album]);
+  if (key !== loadedKey) {
+    loadedKey = key;
+    sort = { by: null, down: false };
+    els.filterFormat.value = els.filterGenre.value = "";
+  }
+  loaded = list;
+  withArtist = artists;
+  fillFilter(els.filterFormat, "All formats", list.map(format));
+  fillFilter(els.filterGenre, "All genres", list.map((t) => t.genre));
+  arrange();
+}
+
+function arrange() {
+  const [f, g] = [els.filterFormat.value, els.filterGenre.value];
+  for (const b of els.tracksPane.querySelectorAll("[data-sort]")) {
+    const on = b.dataset.sort === sort.by;
+    b.dataset.dir = on ? (sort.down ? "down" : "up") : "";
+    const name = b.dataset.sort === "track_no" ? "Track number" : b.textContent;
+    b.setAttribute("aria-label", on ? `${name}, sorted ${sort.down ? "down" : "up"}` : name);
+  }
+  showTracks(sorted(loaded.filter((t) => (!f || format(t) === f) && (!g || t.genre === g))));
+}
+
+// Up, then down, then back to the list's own order.
+els.tracksPane.addEventListener("click", (e) => {
+  const by = e.target.closest("[data-sort]")?.dataset.sort;
+  if (!by) return;
+  sort = sort.by !== by ? { by, down: false } : sort.down ? { by: null, down: false } : { by, down: true };
+  arrange();
+});
+for (const s of [els.filterFormat, els.filterGenre]) s.addEventListener("change", arrange);
+
+function showTracks(list) {
   shown = list;
   if (gridOn) renderGrid();
   const paths = new Set(list.map((t) => t.path));
@@ -348,9 +424,10 @@ function renderTracks(list, withArtist) {
       text.append(el("span", "name", t.title || "Untitled"));
       if (withArtist) {
         const sub = [t.artist, t.album].filter(Boolean).join(" · ");
-        text.append(el("span", "meta", sub));
+        text.append(el("span", "meta near", sub));
       }
-      li.append(el("span", "no", no), text, el("span", "meta", fmtTime(t.duration_ms)));
+      const far = [t.artist, t.album, t.year, t.genre, format(t)].map((v) => el("span", "meta far", String(v ?? "")));
+      li.append(el("span", "no", no), text, ...far, el("span", "meta end", fmtTime(t.duration_ms)));
       return li;
     }),
   );
@@ -1253,7 +1330,7 @@ els.gridToggle.addEventListener("click", () => {
   els.gridToggle.setAttribute("aria-pressed", String(gridOn));
   els.gridToggle.textContent = gridOn ? "Table ✓" : "Table";
   els.panes.classList.toggle("wide", gridOn);
-  els.tracks.hidden = gridOn;
+  els.tracks.hidden = els.cols.hidden = gridOn;
   els.grid.hidden = els.gridActions.hidden = !gridOn;
   if (gridOn) renderGrid();
 });

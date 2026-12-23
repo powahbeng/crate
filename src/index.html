@@ -62,17 +62,34 @@
             <div class="head">
               <h2 id="tracks-h">Tracks</h2>
               <div class="tools">
-                <button id="grid-toggle" type="button" aria-pressed="false">Table</button>
+                <select id="filter-format" aria-label="Filter by format" hidden></select>
+                <select id="filter-genre" aria-label="Filter by genre" hidden></select>
+                <button id="grid-toggle" type="button" aria-pressed="false" title="Edit tags in a table">Table</button>
               </div>
+            </div>
+            <div id="cols" class="cols" role="group" aria-label="Sort by">
+              <button type="button" data-sort="track_no">#</button>
+              <button type="button" data-sort="title">Title</button>
+              <button type="button" data-sort="artist" class="far">Artist</button>
+              <button type="button" data-sort="album" class="far">Album</button>
+              <button type="button" data-sort="year" class="far">Year</button>
+              <button type="button" data-sort="genre" class="far">Genre</button>
+              <button type="button" data-sort="format" class="far">Format</button>
+              <button type="button" data-sort="duration_ms" class="end">Time</button>
             </div>
             <ul id="tracks" role="listbox" aria-multiselectable="true" aria-labelledby="tracks-h"></ul>
             <div id="grid" class="grid" hidden>
               <table>
                 <thead>
                   <tr>
-                    <th scope="col">Title</th><th scope="col">Artist</th><th scope="col">Album artist</th>
-                    <th scope="col">Album</th><th scope="col">Year</th><th scope="col">Track</th>
-                    <th scope="col">Disc</th><th scope="col">Genre</th>
+                    <th scope="col"><button type="button" data-sort="title">Title</button></th>
+                    <th scope="col"><button type="button" data-sort="artist">Artist</button></th>
+                    <th scope="col"><button type="button" data-sort="album_artist">Album artist</button></th>
+                    <th scope="col"><button type="button" data-sort="album">Album</button></th>
+                    <th scope="col"><button type="button" data-sort="year">Year</button></th>
+                    <th scope="col"><button type="button" data-sort="track_no">Track</button></th>
+                    <th scope="col"><button type="button" data-sort="disc_no">Disc</button></th>
+                    <th scope="col"><button type="button" data-sort="genre">Genre</button></th>
                   </tr>
                 </thead>
                 <tbody id="grid-rows"></tbody>
