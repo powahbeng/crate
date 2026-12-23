@@ -14,6 +14,7 @@ const els = {
   error: $("#error"),
   artists: $("#artists"),
   albums: $("#albums"),
+  albumsBack: $("#albums-back"),
   tracks: $("#tracks"),
   tracksHead: $("#tracks-h"),
   panes: $("#panes"),
@@ -646,6 +647,7 @@ const heads = { artists: $("#artists-h"), albums: $("#albums-h") };
 async function runSearch(q) {
   const id = ++seq.tracks;
   seq.albums++;
+  setAlbumGrid(false);
   const hits = await call("search_all", { query: q });
   if (!hits || id !== seq.tracks || !searching) return;
   heads.artists.textContent = `Artists (${hits.artists.length})`;
@@ -676,6 +678,34 @@ function renderAlbumHits(list, none, onOpen) {
 // Where browsing starts: artists (three panes), albums (all albums, then tracks) or all tracks.
 let browse = "artists";
 
+// Albums start as a grid of covers; an open album or a search shrinks it to a list beside the tracks.
+let gridTop = 0;
+function setAlbumGrid(on) {
+  if (on === els.panes.hasAttribute("data-covers")) return;
+  if (!on) gridTop = els.albums.scrollTop;
+  els.panes.toggleAttribute("data-covers", on);
+  if (on) els.albums.scrollTop = gridTop;
+  else els.albums.querySelector("[aria-pressed=true]")?.scrollIntoView({ block: "nearest" });
+}
+
+function closeAlbum() {
+  seq.tracks++;
+  artist = album = null;
+  picked.albums.clear();
+  scope = "tracks";
+  setAlbumGrid(true);
+  markRows();
+  resetTracks();
+}
+els.albumsBack.addEventListener("click", () => {
+  closeAlbum();
+  els.albums.querySelector("button")?.focus();
+});
+els.panes.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || els.panes.dataset.browse !== "albums" || album == null || searching) return;
+  closeAlbum();
+});
+
 function applyBrowse(mode) {
   browse = mode;
   els.panes.dataset.browse = mode;
@@ -703,7 +733,10 @@ async function setBrowse(mode) {
 // Fills the panes for the current mode, keeping the open album when there is one.
 async function showBrowse() {
   if (browse === "artists") return restoreAlbumView();
+  heads.artists.textContent = "Artists";
+  heads.albums.textContent = "Albums";
   els.tracksHead.textContent = "Tracks";
+  setAlbumGrid(browse === "albums" && album == null);
   if (browse === "tracks") {
     const id = ++seq.tracks;
     const list = await call("list_all_tracks");
@@ -716,6 +749,7 @@ async function showBrowse() {
   renderAlbumHits(list, "No albums", (a) => {
     artist = a.artist;
     selectAlbum(a.album);
+    setAlbumGrid(false);
   });
   markRows();
   if (album != null) selectAlbum(album);

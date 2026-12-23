@@ -448,6 +448,15 @@ body:not([data-view="library"]) { grid-template-areas: "nav main" "bar bar"; gri
 .panes[data-browse="albums"] > #artists-pane, .panes[data-browse="albums"] > .split[data-col="0"] { display: none; }
 .panes[data-browse="tracks"] { grid-template-columns: minmax(0, 1fr); }
 .panes[data-browse="tracks"] > :is(section:not(#tracks-pane), .split) { display: none; }
+/* The cover grid: the albums pane takes the full width. */
+.panes[data-browse="albums"][data-covers] { grid-template-columns: minmax(0, 1fr); }
+.panes[data-browse="albums"][data-covers] > :is(#tracks-pane, .split), .panes:is([data-covers], :not([data-browse="albums"])) #albums-back { display: none; }
+.panes[data-browse="albums"][data-covers] #albums { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); align-content: start; gap: 8px; }
+.panes[data-covers] #albums .empty { grid-column: 1 / -1; }
+.panes[data-browse="albums"][data-covers] #albums .row { contain-intrinsic-size: auto 210px; }
+.panes[data-browse="albums"][data-covers] #albums .pick { flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; }
+.panes[data-browse="albums"][data-covers] #albums .cover { width: 100%; height: auto; aspect-ratio: 1; border-radius: 6px; }
+.panes[data-browse="albums"][data-covers] #albums :is(.name, .meta) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dock button { padding: 1px 8px; font-size: 11px; border-color: var(--line); color: var(--muted); border-radius: 0; }
 .dock button:first-child { border-radius: 6px 0 0 6px; }
 .dock button:last-child { border-radius: 0 6px 6px 0; }
